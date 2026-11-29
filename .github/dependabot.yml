@@ -10,7 +10,6 @@ updates:
       cargo-dependencies:
         patterns:
           - "*"
-
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
@@ -21,3 +20,7 @@ updates:
       github-actions:
         patterns:
           - "*"
+  - package-ecosystem: "docker"
+    directory: "/janet"
+    schedule:
+      interval: "weekly"
