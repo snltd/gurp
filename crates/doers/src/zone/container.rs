@@ -151,7 +151,6 @@ fn bootstrap(zone: &str, conf: &ZoneConfig, opts: &ApplyOpts) -> anyhow::Result<
 
     if let Some(as_host) = &bootstrap_conf.host {
         facts::create("as-host", as_host, Some(conf.zonepath.as_ref()))?;
-    } else {
     }
 
     // Passing the RUST_LOG env var breaks zlogin on LX zones
@@ -264,15 +263,15 @@ mod tests {
     use snltest::fixture_dir;
 
     struct CopyTest<'a> {
-        source_files: Vec<&'a str>,
+        source_files: &'a [&'a str],
         copy: &'a str,
         to: &'a str,
-        expect: Vec<&'a str>,
+        expect: &'a [&'a str],
     }
 
     #[track_caller]
     fn assert_copy(ct: CopyTest) {
-        let (_ztempdir, zonepath) = fixture_dir(vec!["root/", "root/etc/", "root/etc/app.cfg"]);
+        let (_ztempdir, zonepath) = fixture_dir(&["root/", "root/etc/", "root/etc/app.cfg"]);
         let (_stempdir, source_dir) = fixture_dir(ct.source_files);
 
         copy_to_zone(&zonepath, &source_dir.join(ct.copy), ct.to).unwrap();
@@ -310,10 +309,10 @@ mod tests {
             "etc/",
         ] {
             assert_copy(CopyTest {
-                source_files: vec!["myfile.conf"],
+                source_files: &["myfile.conf"],
                 copy: "myfile.conf",
                 to: target,
-                expect: vec!["/etc/myfile.conf"],
+                expect: &["/etc/myfile.conf"],
             });
         }
     }
@@ -328,10 +327,10 @@ mod tests {
             "usr/local/etc/",  // trailing slash required
         ] {
             assert_copy(CopyTest {
-                source_files: vec!["app.cfg"],
+                source_files: &["app.cfg"],
                 copy: "app.cfg",
                 to: target,
-                expect: vec!["/usr/local/etc/app.cfg"],
+                expect: &["/usr/local/etc/app.cfg"],
             });
         }
     }
@@ -340,20 +339,20 @@ mod tests {
     fn test_copy_in_file_clobbers_existing_file() {
         // clobber existing file
         assert_copy(CopyTest {
-            source_files: vec!["app.cfg.new"],
+            source_files: &["app.cfg.new"],
             copy: "app.cfg.new",
             to: "/etc/app.cfg",
-            expect: vec!["/etc/app.cfg=app.cfg.new"],
+            expect: &["/etc/app.cfg=app.cfg.new"],
         });
     }
 
     #[test]
     fn test_copy_in_file_copies_nested_file() {
         assert_copy(CopyTest {
-            source_files: vec!["a/b/c/file.txt"],
+            source_files: &["a/b/c/file.txt"],
             copy: "a/b/c/file.txt",
             to: "/",
-            expect: vec!["/file.txt=a/b/c/file.txt"],
+            expect: &["/file.txt=a/b/c/file.txt"],
         });
     }
 
@@ -363,10 +362,10 @@ mod tests {
         // a/ would put it *inside* another `a` directory
         for target in ["/", "a", "/a"] {
             assert_copy(CopyTest {
-                source_files: vec!["a/b/file_1", "a/b/file_2", "a/c/file_3"],
+                source_files: &["a/b/file_1", "a/b/file_2", "a/c/file_3"],
                 copy: "a",
                 to: target,
-                expect: vec![
+                expect: &[
                     "/a/b/file_1=a/b/file_1",
                     "/a/b/file_2=a/b/file_2",
                     "/a/c/file_3=a/c/file_3",
@@ -376,10 +375,10 @@ mod tests {
         // with trailing slash, `a` goes *in* `/opt/local`
         for target in ["/opt/local/", "opt/local/"] {
             assert_copy(CopyTest {
-                source_files: vec!["a/b/file_1", "a/b/file_2", "a/c/file_3"],
+                source_files: &["a/b/file_1", "a/b/file_2", "a/c/file_3"],
                 copy: "a",
                 to: target,
-                expect: vec![
+                expect: &[
                     "/opt/local/a/b/file_1=a/b/file_1",
                     "/opt/local/a/b/file_2=a/b/file_2",
                     "/opt/local/a/c/file_3=a/c/file_3",
@@ -389,10 +388,10 @@ mod tests {
         // without trailing slash, `a` *becomes* `/opt/local`
         for target in ["/opt/local", "opt/local"] {
             assert_copy(CopyTest {
-                source_files: vec!["a/b/file_1", "a/b/file_2", "a/c/file_3"],
+                source_files: &["a/b/file_1", "a/b/file_2", "a/c/file_3"],
                 copy: "a",
                 to: target,
-                expect: vec![
+                expect: &[
                     "/opt/local/b/file_1=a/b/file_1",
                     "/opt/local/b/file_2=a/b/file_2",
                     "/opt/local/c/file_3=a/c/file_3",
@@ -403,7 +402,7 @@ mod tests {
 
     #[test]
     fn test_copy_in_errors_when_src_does_not_exist() {
-        let (_ztempdir, zonepath) = fixture_dir(vec!["root/"]);
+        let (_ztempdir, zonepath) = fixture_dir(&["root/"]);
 
         assert!(
             copy_to_zone(&zonepath, &Utf8PathBuf::from("/nonexistent/ghost"), "/")
