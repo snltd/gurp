@@ -1,7 +1,7 @@
 use crate::types::TelemetryProviders;
 use anyhow::Context;
 use common::constants::SERVER_METRICS_INTERVAL;
-use common::types::GlobalOpts;
+use common::types::ApplyTelemetryOpts;
 use opentelemetry::KeyValue;
 use opentelemetry::global;
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
@@ -14,12 +14,15 @@ use std::time::Duration;
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
 use util::info;
 
-pub fn init_telemetry(label: &str, gopts: &GlobalOpts) -> anyhow::Result<TelemetryProviders> {
+pub fn init_telemetry(
+    label: &str,
+    t_opts: &ApplyTelemetryOpts,
+) -> anyhow::Result<TelemetryProviders> {
     let use_colour =
         std::io::stdout().is_terminal() && std::env::var_os("GURP_NO_COLOUR").is_none();
 
-    let metrics_provider = init_metrics(gopts.metrics_to.as_deref(), label)?;
-    let logger_provider = init_logs(gopts.logs_to.as_deref(), label)?;
+    let metrics_provider = init_metrics(t_opts.metrics_to.as_deref(), label)?;
+    let logger_provider = init_logs(t_opts.logs_to.as_deref(), label)?;
 
     let subscriber = tracing_subscriber::registry()
         .with(tracing_subscriber::fmt::layer().with_ansi(use_colour))
