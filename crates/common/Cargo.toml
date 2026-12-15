@@ -10,3 +10,6 @@ diff = "0.1.13"
 os_types = { path = "../os_types" }
 owo-colors = "4.3.0"
 thiserror = "2.0.18"
+
+[dev-dependencies]
+indoc = "2.0.8"
