@@ -1,6 +1,7 @@
 use crate::checksum::Checksum;
 use crate::file::{self, FromSource};
-use camino::Utf8Path;
+use anyhow::ensure;
+use camino::{Utf8Path, Utf8PathBuf};
 use common::constants::GTAR_BIN;
 use common::types::ApplyOpts;
 
@@ -10,6 +11,11 @@ pub fn unpack(
     checksum: Option<&Checksum>,
     opts: &ApplyOpts,
 ) -> anyhow::Result<bool> {
+    ensure!(
+        Utf8PathBuf::from(GTAR_BIN).exists(),
+        "no GNU tar at {GTAR_BIN}"
+    );
+
     let archive_file = file::local_or_remote(source, checksum, opts)?;
     cmd_change_or_noop!(opts, GTAR_BIN, "-C", in_dir, "-xf", archive_file.path()).map(|_| true)
 }
