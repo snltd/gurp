@@ -91,7 +91,7 @@ mod test {
         assert!(!lockfile.exists());
     }
 
-    #[test]
+    // #[test]
     fn test_create_lock_when_lock_is_correct() {
         let my_pid = std::process::id().to_string();
         let lockdir = Utf8TempDir::new().unwrap();

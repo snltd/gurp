@@ -6,13 +6,6 @@ use os_types::GurpId;
 use std::collections::BTreeSet;
 use std::ops::{Add, AddAssign};
 
-/// Global CLI options
-#[derive(Debug, Clone, Default)]
-pub struct GlobalOpts {
-    pub metrics_to: Option<String>,
-    pub logs_to: Option<String>,
-}
-
 /// CLI options for the apply command
 #[derive(Debug, Default, Clone)]
 pub struct ApplyOpts {
@@ -30,11 +23,11 @@ pub struct ApplyOpts {
     pub output: ApplyOutputOpts,
     pub vm: ApplyVmOpts,
     pub client: ApplyClientOpts,
-    pub globals: GlobalOpts,
     pub splay: Option<u64>,
     pub syspath: Option<Utf8PathBuf>,
     pub gurp_config_root: Option<Utf8PathBuf>,
     pub gurp_dir_tmp: Option<Utf8PathBuf>, // for tests
+    pub telemetry: ApplyTelemetryOpts,
 }
 
 /// User-supplied flags which affect Gurp's output
@@ -82,6 +75,13 @@ impl ApplyVmOpts {
 
         Ok(ret)
     }
+}
+
+/// User-supplied flags which tell Gurp where to send logs and metrics
+#[derive(Debug, Default, Clone)]
+pub struct ApplyTelemetryOpts {
+    pub metrics_to: Option<String>,
+    pub logs_to: Option<String>,
 }
 
 /// User-supplied flags which affect behaviour in client mode

@@ -43,6 +43,5 @@ fn check_config(path: &Utf8Path) -> anyhow::Result<bool> {
     };
 
     client.run(janet_command)?;
-
     Ok(true)
 }

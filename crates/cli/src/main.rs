@@ -1,9 +1,10 @@
 use camino::Utf8PathBuf;
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::generate;
 use clap_complete::shells::{Bash, Fish, Zsh};
 use common::types::{
-    ApplyClientOpts, ApplyOpts, ApplyOutputOpts, ApplyVmOpts, CompileOpts, GlobalOpts, ServerOpts,
+    ApplyClientOpts, ApplyOpts, ApplyOutputOpts, ApplyTelemetryOpts, ApplyVmOpts, CompileOpts,
+    ServerOpts,
 };
 use gurptel::init;
 use std::process::ExitCode;
@@ -12,14 +13,35 @@ use util::file;
 #[derive(Parser)]
 #[clap(version, about = "Gurp configures illumos systems", long_about = None)]
 struct Cli {
-    /// HTTP POST OpenTelemetry metrics to this host
-    #[arg(short = 'M', long, global = true)]
-    metrics_to: Option<String>,
-    /// HTTP POST OpenTelemetry logs to this host
-    #[arg(short = 'L', long, global = true)]
-    logs_to: Option<String>,
     #[command(subcommand)]
     command: Commands,
+}
+
+#[derive(Args, Debug)]
+struct TelemetryOpts {
+    /// HTTP POST OpenTelemetry metrics to this host
+    #[arg(short = 'M', long)]
+    metrics_to: Option<String>,
+    /// HTTP POST OpenTelemetry logs to this host
+    #[arg(short = 'L', long)]
+    logs_to: Option<String>,
+}
+
+#[derive(Args, Debug)]
+struct VmOpts {
+    /// Set the *syspath* dyn (defaults to cwd)
+    #[arg(long, default_value_t = file::current_dir().expect("cannot get cwd"))]
+    syspath: Utf8PathBuf,
+    /// Set the :gurp-config-root dyn (defaults to cwd)
+    #[arg(long, default_value_t = file::current_dir().expect("cannot get cwd"))]
+    gurp_config_root: Utf8PathBuf,
+}
+
+#[derive(Args, Debug)]
+struct NoColour {
+    /// Do not use any ANSI colouring
+    #[arg(short = 'C', long, alias = "no-color")]
+    no_colour: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -89,10 +111,12 @@ enum Commands {
         /// Only apply resources whose IDs match this regex
         #[arg(long = "only")]
         only: Option<String>,
-        /// Random delay with a maximum of this many seconds
+        /// Run after a random delay up to a maximum of this many seconds
         #[arg(short = 'S', long)]
         splay: Option<u64>,
-        /// Host configuration file
+        #[command(flatten)]
+        telemetry: TelemetryOpts,
+        /// Host configuration file. Required unless using --server or --exec
         #[arg(
             required_unless_present = "server",
             conflicts_with = "server",
@@ -108,7 +132,7 @@ enum Commands {
         /// When displaying compiled config, number lines
         #[arg(short = 'N', long)]
         line_no: bool,
-        /// When displaying compile Janet, use syntax colouring
+        /// When displaying compiled Janet, use syntax colouring
         #[arg(short = 'C', long, alias = "color")]
         colour: bool,
         /// Output in the given format: 'jimage', 'janet', or 'json'
@@ -128,39 +152,34 @@ enum Commands {
     },
     /// Describe a resource type
     Describe {
-        /// Do not use any ANSI colouring
-        #[arg(short = 'C', long, alias = "no-color")]
-        no_colour: bool,
+        #[command(flatten)]
+        no_colour: NoColour,
         /// Resource type you wish to see described
         #[arg(required = true)]
         resource: String,
     },
     /// List the doers in this version of Gurp
     Doers {
-        /// Do not use any ANSI colouring
-        #[arg(short = 'C', long, alias = "no-color")]
-        no_colour: bool,
+        #[command(flatten)]
+        no_colour: NoColour,
     },
     /// List the facts in this version of Gurp
     Facts {
-        /// Do not use any ANSI colouring
-        #[arg(short = 'C', long, alias = "no-color")]
-        no_colour: bool,
+        #[command(flatten)]
+        no_colour: NoColour,
     },
     /// Open a Janet REPL with the Gurp library already loaded into the root environment
     Repl {
-        /// Set the *syspath* dyn (defaults to cwd)
-        #[arg(long, default_value_t = file::current_dir().expect("cannot get cwd"))]
-        syspath: Utf8PathBuf,
-        /// Set the :gurp-config-root dyn (defaults to cwd)
-        #[arg(long, default_value_t = file::current_dir().expect("cannot get cwd"))]
-        gurp_config_root: Utf8PathBuf,
+        #[command(flatten)]
+        vm_opts: VmOpts,
         /// Define a constant which can be accessed from the REPL
         #[arg(short = 'D', long = "define")]
         define: Vec<String>,
     },
     /// Run Gurp in Server mode
     Server {
+        #[command(flatten)]
+        telemetry: TelemetryOpts,
         /// Where to find host configuration files
         #[arg(short, long, required = true)]
         config_dir: Utf8PathBuf,
@@ -169,11 +188,6 @@ enum Commands {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-
-    let globals = GlobalOpts {
-        metrics_to: cli.metrics_to,
-        logs_to: cli.logs_to,
-    };
 
     if let Err(e) = util::setup::gurp_dirs() {
         eprintln!("ERROR in setup: {e}");
@@ -205,6 +219,7 @@ fn main() -> ExitCode {
             server,
             splay,
             syspath,
+            telemetry,
         } => {
             let opts = ApplyOpts {
                 noop,
@@ -233,11 +248,14 @@ fn main() -> ExitCode {
                     ..Default::default()
                 },
                 client: ApplyClientOpts { server, host },
-                globals,
                 gurp_dir_tmp: None,
+                telemetry: ApplyTelemetryOpts {
+                    metrics_to: telemetry.metrics_to,
+                    logs_to: telemetry.logs_to,
+                },
             };
 
-            let providers = match init::init_telemetry("gurp", &opts.globals) {
+            let providers = match init::init_telemetry("gurp", &opts.telemetry) {
                 Ok(p) => p,
                 Err(e) => {
                     eprintln!("error initialising telemetry: {e}");
@@ -286,24 +304,29 @@ fn main() -> ExitCode {
         Commands::Describe {
             resource,
             no_colour,
-        } => cmd::describe::run(&resource, no_colour),
-        Commands::Doers { no_colour } => cmd::doers::run(no_colour),
-        Commands::Facts { no_colour } => cmd::facts::run(no_colour),
-        Commands::Repl {
-            define,
-            syspath,
-            gurp_config_root,
-        } => {
+        } => cmd::describe::run(&resource, no_colour.no_colour),
+        Commands::Doers { no_colour } => cmd::doers::run(no_colour.no_colour),
+        Commands::Facts { no_colour } => cmd::facts::run(no_colour.no_colour),
+        Commands::Repl { define, vm_opts } => {
             let vm_opts = ApplyVmOpts {
                 define,
-                syspath,
-                gurp_config_root,
+                syspath: vm_opts.syspath,
+                gurp_config_root: vm_opts.gurp_config_root,
                 destroy_everything_you_touch: false,
             };
             cmd::repl::run(&vm_opts)
         }
-        Commands::Server { config_dir } => {
-            let providers = match init::init_telemetry("gurp.server", &globals) {
+        Commands::Server {
+            config_dir,
+            telemetry,
+        } => {
+            let providers = match init::init_telemetry(
+                "gurp.server",
+                &ApplyTelemetryOpts {
+                    metrics_to: telemetry.metrics_to,
+                    logs_to: telemetry.logs_to,
+                },
+            ) {
                 Ok(p) => p,
                 Err(e) => {
                     eprintln!("error initialising telemetry: {e}");
