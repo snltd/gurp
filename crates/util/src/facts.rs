@@ -36,7 +36,7 @@ pub fn create(
 
     tracing::info!("creating fact: {fact_name} = {fact_value} [{fact_path}]");
 
-    fs::write(fact_path, format!("{fact_value}\n"))?;
+    fs::write(fact_path, fact_value)?;
     Ok(())
 }
 
@@ -48,12 +48,16 @@ fn fact_path(dir: &Utf8Path, fact_name: &str) -> Utf8PathBuf {
 mod test {
     use super::*;
     use snltest::fixture_dir;
+    use std::fs;
 
     #[test]
     fn create_fact_in_fresh_zone() {
-        let (_tmpd, zonepath) = fixture_dir(&["root/var"]);
+        let (_tmpd, zonepath) = fixture_dir(&["root/var/"]);
 
         assert!(create("example-fact", "example-value", Some(&zonepath)).is_ok());
-        assert!(
+        assert_eq!(
+            "example-value",
+            fs::read_to_string(zonepath.join("root/var/gurp/facts/example-fact")).unwrap()
+        );
     }
 }
