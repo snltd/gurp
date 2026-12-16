@@ -43,3 +43,17 @@ pub fn create(
 fn fact_path(dir: &Utf8Path, fact_name: &str) -> Utf8PathBuf {
     dir.join(fact_name)
 }
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use snltest::fixture_dir;
+
+    #[test]
+    fn create_fact_in_fresh_zone() {
+        let (_tmpd, zonepath) = fixture_dir(&["root/var"]);
+
+        assert!(create("example-fact", "example-value", Some(&zonepath)).is_ok());
+        assert!(
+    }
+}

@@ -109,6 +109,7 @@ pub const SVC_WAIT_TIMEOUT: Duration = Duration::from_secs(20);
 
 //--- Miscellany
 pub const DEFAULT_TERM_WIDTH: usize = 80;
+pub const UREQ_BUFFER_SIZE: u64 = 104_857_600; // 100Mb
 
 //--- It is unlikely you would change anything south of here.
 pub const GURP_VERSION: &str = env!("CARGO_PKG_VERSION");
