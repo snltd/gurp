@@ -62,9 +62,7 @@ fn _run(
     let send_metrics = providers.are_active();
     let mut ret = ExitCode::SUCCESS;
     let report_info: ReportInfo;
-
     let compile_result = config::compile(host_file, opts);
-
     let t_elapsed = Timestamp::now().duration_since(t_start);
 
     match compile_result {
@@ -104,7 +102,10 @@ fn _run(
         }
     }
 
-    write_report(host_file, t_start, t_elapsed, report_info, opts);
+    if opts.no_report || opts.exec.is_some() {
+        write_report(host_file, t_start, t_elapsed, report_info, opts);
+    }
+
     ret
 }
 
@@ -115,10 +116,6 @@ fn write_report(
     info: ReportInfo,
     opts: &ApplyOpts,
 ) {
-    if opts.no_report || opts.exec.is_some() {
-        return;
-    }
-
     if let Err(e) = Report::from(ReportArgs {
         status: info.status,
         fail_phase: info.fail_phase,

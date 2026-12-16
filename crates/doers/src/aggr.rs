@@ -5,7 +5,6 @@ use common::types::{ApplyOpts, ApplySummary};
 use os_types::{GurpId, LinkName};
 use serde::Deserialize;
 use std::collections::HashSet;
-// use std::net::IpAddr;
 use std::process::Command;
 
 #[derive(Deserialize, Debug)]

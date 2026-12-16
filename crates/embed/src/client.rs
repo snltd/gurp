@@ -119,6 +119,7 @@ pub fn define_string(vmopts: &ApplyVmOpts) -> String {
 mod tests {
     use super::*;
     use crate::convert;
+    use janetrs::client::Error;
 
     #[test]
     fn test_vanilla_client() {
@@ -129,17 +130,32 @@ mod tests {
     #[test]
     fn test_gurp_client() {
         let client = gurp(&ApplyVmOpts::from_file("/tmp".into()).unwrap()).unwrap();
+
+        // Call a Janet builtin
         assert_eq!(3, convert::janet_to_json(&client.run("(+ 1 2)").unwrap()));
 
+        // Call a Gurp library function
         assert_eq!(
             "/path/to/file",
             convert::janet_to_json(&client.run(r#"(pathcat "path" "to" "file")"#).unwrap())
         );
 
+        // Call a Gurp cfunction
         assert_eq!(
             r#"{"a":123}"#,
             convert::janet_to_json(&client.run(r#"(to-json {:a 123})"#).unwrap())
         );
+
+        // Check sandbox fails
+        assert!(matches!(
+            client.run(r#"(os/execute ["/bin/true"])"#).unwrap_err(),
+            Error::RunError
+        ));
+    }
+
+    #[test]
+    fn test_gurp_client() {
+        let client = gurp(&ApplyVmOpts::from_file("/tmp".into()).unwrap()).unwrap();
     }
 
     #[test]
