@@ -15,7 +15,7 @@ util = { path = "../util" }
 
 [build-dependencies]
 build_helper = { path = "../build_helper" }
-walkdir = "2.5.0"
+walkdir = "3.1.0"
 
 [dev-dependencies]
 camino-tempfile = "1.4.1"
