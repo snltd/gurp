@@ -586,6 +586,7 @@ dependencies = [
  "anyhow",
  "camino",
  "diff",
+ "indoc",
  "os_types",
  "owo-colors",
  "thiserror 2.0.21",
