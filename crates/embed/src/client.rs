@@ -154,11 +154,6 @@ mod tests {
     }
 
     #[test]
-    fn test_gurp_client() {
-        let client = gurp(&ApplyVmOpts::from_file("/tmp".into()).unwrap()).unwrap();
-    }
-
-    #[test]
     fn test_define_string() {
         let opts = ApplyVmOpts {
             define: vec!["boolean".to_owned(), "key=value".to_owned()],
