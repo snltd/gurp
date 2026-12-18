@@ -139,5 +139,38 @@ pub(crate) fn compile(
 
 #[cfg(test)]
 mod test {
-    // TODO test failure modes
+    use super::*;
+    use camino::Utf8PathBuf;
+    use common::types::CompileError;
+
+    #[test]
+    fn test_compile_missing_file() {
+        let path = Utf8PathBuf::from("/no/such/file");
+        let err = compile(Some(&path), &ApplyOpts::default()).unwrap_err();
+        assert!(matches!(&err, CompileError::FileNotFound(p) if *p == path));
+    }
+
+    #[test]
+    fn test_from_snippet() {
+        assert_eq!(
+            indoc::indoc! { r#"
+            (host "gurp-runner"
+                (+ 1 2))
+
+            (to-json (machine-config))"#},
+            from_snippet("(+ 1 2)").unwrap()
+        );
+    }
+
+    #[test]
+    fn test_client_host() {
+        assert_eq!(
+            "type-of-host".to_owned(),
+            client_host(&ApplyClientOpts {
+                server: Some("gurp-server".to_owned()),
+                host: Some("type-of-host".to_owned())
+            })
+            .unwrap()
+        );
+    }
 }
