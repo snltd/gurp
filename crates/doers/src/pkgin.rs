@@ -76,7 +76,7 @@ pub fn collect_and_ensure(pkg_list: &EnsureList, opts: &ApplyOpts) -> ApplyResul
         tracing::debug!(command = cmd::to_string(&cmd));
 
         if !opts.noop {
-            run_cmd!(cmd).context("failed to install packages")?;
+            run_cmd!(&mut cmd).context("failed to install packages")?;
         }
 
         Ok((
@@ -130,7 +130,7 @@ pub fn collect_and_remove(pkg_list: &RemoveList, opts: &ApplyOpts) -> ApplyResul
         tracing::debug!(command = cmd::to_string(&cmd));
 
         if !opts.noop {
-            run_cmd!(cmd).context("failed to remove packages")?;
+            run_cmd!(&mut cmd).context("failed to remove packages")?;
         }
 
         Ok((

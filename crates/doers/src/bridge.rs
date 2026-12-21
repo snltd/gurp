@@ -80,7 +80,7 @@ impl BridgeEnsure {
         tracing::debug!(command = cmd::to_string(&cmd));
 
         if !opts.noop {
-            run_cmd!(cmd).with_context(|| format!("failed to create bridge {}", self.name))?;
+            run_cmd!(&mut cmd).with_context(|| format!("failed to create bridge {}", self.name))?;
         }
 
         Ok(ONE_RESOURCE_ONE_CHANGE)
@@ -152,7 +152,8 @@ impl BridgeEnsure {
             tracing::debug!(command = cmd::to_string(&cmd));
 
             if !opts.noop {
-                run_cmd!(cmd).with_context(|| format!("failed to modify bridge {}", self.name))?;
+                run_cmd!(&mut cmd)
+                    .with_context(|| format!("failed to modify bridge {}", self.name))?;
             }
         }
         Ok(change)
@@ -212,7 +213,8 @@ impl BridgeRemove {
         let mut cmd = cmd!(DLADM_BIN, "delete-bridge", &self.name.to_string());
 
         if !opts.noop {
-            run_cmd!(cmd).with_context(|| format!("failed to delete bridge: {}", self.name))?;
+            run_cmd!(&mut cmd)
+                .with_context(|| format!("failed to delete bridge: {}", self.name))?;
         }
 
         Ok(ONE_RESOURCE_ONE_CHANGE)
@@ -244,7 +246,7 @@ fn modify_links(
     tracing::debug!(command = cmd::to_string(&cmd));
 
     if !opts.noop {
-        run_cmd!(cmd).with_context(|| format!("failed to modify bridge {name}"))?;
+        run_cmd!(&mut cmd).with_context(|| format!("failed to modify bridge {name}"))?;
     }
 
     Ok(())

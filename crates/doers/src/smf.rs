@@ -117,7 +117,7 @@ impl SmfRemove {
             let mut cmd = cmd!(SVCCFG_BIN, "delete", svc);
 
             if !opts.noop {
-                run_cmd!(cmd).with_context(|| format!("failed to delete svc {svc}"))?;
+                run_cmd!(&mut cmd).with_context(|| format!("failed to delete svc {svc}"))?;
             }
 
             let manifest_path = manifest_path(&self.name);

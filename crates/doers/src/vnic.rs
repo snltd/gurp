@@ -93,7 +93,7 @@ impl VnicEnsure {
         tracing::debug!(command = cmd::to_string(&cmd));
 
         if !opts.noop {
-            run_cmd!(cmd).with_context(|| format!("failed to create VNIC {}", self.name))?;
+            run_cmd!(&mut cmd).with_context(|| format!("failed to create VNIC {}", self.name))?;
         }
 
         if self.with_interface {

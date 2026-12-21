@@ -24,9 +24,6 @@ macro_rules! cmd {
             cmd.arg($arg);
         )*
         cmd.stderr(Stdio::piped());
-
-        tracing::debug!(command = common::cmd::to_string(&cmd));
-
         cmd
     }};
 }
@@ -44,7 +41,7 @@ macro_rules! cmd_change_or_noop{
         tracing::debug!(command = common::cmd::to_string(&cmd));
 
         if !$opts.noop {
-            let output = cmd.output()?;
+            let output = $crate::runner::exec(&mut cmd)?;
 
             if !output.status.success() {
                 anyhow::bail!($crate::macros::log_error(&cmd, output))
@@ -60,6 +57,7 @@ macro_rules! cmd_change_or_noop{
 macro_rules! run_cmd {
     ( $cmd:expr ) => {{
         let output = $cmd.output()?;
+        let output = $crate::runner::exec($cmd)?;
 
         if output.status.success() {
             Result::<String, anyhow::Error>::Ok(
@@ -95,7 +93,7 @@ macro_rules! cmd_output {
     ( $bin:expr, $( $arg:expr ),+ $(,)? ) => {{
         (|| -> anyhow::Result<String> {
             let mut cmd = cmd!($bin, $($arg),+);
-            let output = match cmd.output() {
+            let output = match $crate::runner::exec(&mut cmd) {
                 Ok(o) => o,
                 Err(e) => {
                     tracing::error!(
@@ -120,7 +118,7 @@ macro_rules! cmd_output {
 macro_rules! cmd_success {
     ( $bin:expr, $( $arg:expr ),+ $(,)? ) => {{
         let mut cmd = $crate::cmd!($bin, $($arg), +);
-        let output = cmd.output()?;
+        let output = $crate::runner::exec(&mut cmd)?;
         Ok(output.status.success())
      }};
 }

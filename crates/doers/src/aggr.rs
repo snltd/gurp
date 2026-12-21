@@ -109,7 +109,8 @@ impl AggrEnsure {
             tracing::debug!(command = cmd::to_string(&cmd));
 
             if !opts.noop {
-                run_cmd!(cmd).with_context(|| format!("failed to modify aggr {}", self.name))?;
+                run_cmd!(&mut cmd)
+                    .with_context(|| format!("failed to modify aggr {}", self.name))?;
             }
 
             Ok(ONE_RESOURCE_ONE_CHANGE)
@@ -143,7 +144,7 @@ impl AggrEnsure {
         tracing::debug!(command = cmd::to_string(&cmd));
 
         if !opts.noop {
-            run_cmd!(cmd).with_context(|| format!("failed to create aggr {}", self.name))?;
+            run_cmd!(&mut cmd).with_context(|| format!("failed to create aggr {}", self.name))?;
         }
 
         Ok(ONE_RESOURCE_ONE_CHANGE)

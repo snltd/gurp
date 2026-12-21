@@ -105,7 +105,7 @@ impl IpnatRemove {
             let mut cmd = cmd!(IPNAT_BIN, "-FC");
 
             if !opts.noop {
-                run_cmd!(cmd).context("failed to clear NAT table")?;
+                run_cmd!(&mut cmd).context("failed to clear NAT table")?;
             }
 
             ret = ONE_RESOURCE_ONE_CHANGE;

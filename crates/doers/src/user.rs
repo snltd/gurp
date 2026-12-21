@@ -152,7 +152,7 @@ impl UserEnsure {
             tracing::debug!(command = cmd::to_string(&cmd));
 
             if !opts.noop {
-                run_cmd!(cmd).with_context(|| format!("failed to add user {user}"))?;
+                run_cmd!(&mut cmd).with_context(|| format!("failed to add user {user}"))?;
             }
         }
 
@@ -196,7 +196,7 @@ impl UserEnsure {
         cmd.arg(&self.name);
 
         if !opts.noop {
-            run_cmd!(cmd).with_context(|| format!("failed to create user {}", self.name))?;
+            run_cmd!(&mut cmd).with_context(|| format!("failed to create user {}", self.name))?;
         }
 
         Ok(())

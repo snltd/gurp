@@ -80,7 +80,7 @@ impl ZfsEnsure {
                 tracing::debug!(command = cmd::to_string(&cmd));
 
                 if !opts.noop {
-                    run_cmd!(cmd)
+                    run_cmd!(&mut cmd)
                         .with_context(|| format!("failed to modify ZFS filesystem {fs}"))?;
                 }
 
@@ -116,7 +116,7 @@ impl ZfsEnsure {
         tracing::debug!(command = cmd::to_string(&cmd));
 
         if !opts.noop {
-            run_cmd!(cmd)
+            run_cmd!(&mut cmd)
                 .with_context(|| format!("failed to create ZFS filesystem {}", self.name))?;
         }
 

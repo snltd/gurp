@@ -80,7 +80,7 @@ pub fn collect_and_ensure(pkg_list: &EnsureList, opts: &ApplyOpts) -> ApplyResul
 
         tracing::debug!(command = cmd::to_string(&cmd));
 
-        run_cmd!(cmd)?;
+        run_cmd!(&mut cmd)?;
 
         Ok((
             ApplySummary {
@@ -132,7 +132,7 @@ pub fn collect_and_remove(pkg_list: &RemoveList, opts: &ApplyOpts) -> ApplyResul
 
         tracing::debug!(command = cmd::to_string(&cmd));
 
-        run_cmd!(cmd)?;
+        run_cmd!(&mut cmd)?;
 
         Ok((
             ApplySummary {

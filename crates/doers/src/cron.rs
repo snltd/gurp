@@ -196,7 +196,7 @@ impl CronRemove {
         let mut cmd = cmd!(CRONTAB_BIN, "-u", &self.user, "-r");
 
         if !opts.noop {
-            run_cmd!(cmd)?;
+            run_cmd!(&mut cmd)?;
         }
 
         Ok(ONE_RESOURCE_ONE_CHANGE)

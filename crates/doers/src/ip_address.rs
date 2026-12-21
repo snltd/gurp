@@ -154,7 +154,8 @@ impl IpAddressEnsure {
         tracing::debug!(command = cmd::to_string(&cmd));
 
         if !opts.noop {
-            run_cmd!(cmd).with_context(|| format!("failed to create ip-address {}", self.name))?;
+            run_cmd!(&mut cmd)
+                .with_context(|| format!("failed to create ip-address {}", self.name))?;
         }
 
         Ok(())
