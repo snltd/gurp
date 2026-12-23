@@ -25,7 +25,7 @@ pub struct EtherstubRemove {
 
 impl EtherstubEnsure {
     pub fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
-        let plan = self.plan(current_state(&self.name)?);
+        let plan = self.plan(exists(&self.name)?);
         execute(plan, opts)
     }
 
@@ -46,7 +46,7 @@ impl EtherstubEnsure {
 
 impl EtherstubRemove {
     pub fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
-        let plan = self.plan(current_state(&self.name)?);
+        let plan = self.plan(exists(&self.name)?);
         execute(plan, opts)
     }
 
@@ -66,7 +66,7 @@ impl EtherstubRemove {
 }
 
 /// Does the given etherstub exist or not?
-fn current_state(name: &LinkName) -> anyhow::Result<bool> {
+fn exists(name: &LinkName) -> anyhow::Result<bool> {
     let dladm_output = cmd_output!(DLADM_BIN, "show-etherstub", "-p", "-o", "link")
         .with_context(|| format!("failed to test state of etherstub {name}"))?;
 
@@ -76,20 +76,19 @@ fn current_state(name: &LinkName) -> anyhow::Result<bool> {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::executor::{DoerTest, DoerTestInput, assert_actions};
-    // use macros::runner::FakeRunner;
+    use crate::executor::{Canned, DoerTest, DoerTestInput, assert_actions};
 
-    const SHOW: &str = "/usr/sbin/dladm show-etherstub -p -o link"; // check against real output
+    const LIST_ETHERSTUBS: &str = "/usr/sbin/dladm show-etherstub -p -o link";
 
     #[test]
     fn ensure_etherstub_does_not_exist() {
         assert_actions::<EtherstubEnsure>(DoerTest {
             config: DoerTestInput::Example("etherstub/ensure-stub.janet"),
-            state_command: SHOW,
-            state_output: "stub0",
-            log_lines: &["newstub0: must create"],
-            commands: &["/usr/sbin/dladm create-etherstub newstub0"],
-            changed: true,
+            query_cmds: &[Canned::Out(LIST_ETHERSTUBS, "stub0")],
+            logged: &["newstub0: must create"],
+            cmds_run: &["/usr/sbin/dladm create-etherstub newstub0"],
+            change_made: true,
+            noop: false,
         });
     }
 
@@ -97,11 +96,11 @@ mod test {
     fn ensure_etherstub_does_exist() {
         assert_actions::<EtherstubEnsure>(DoerTest {
             config: DoerTestInput::Example("etherstub/ensure-stub.janet"),
-            state_command: SHOW,
-            state_output: "gurp0\nnewstub0",
-            log_lines: &["newstub0: already exists"],
-            commands: &[],
-            changed: false,
+            query_cmds: &[Canned::Out(LIST_ETHERSTUBS, "gurp0\nnewstub0")],
+            logged: &["newstub0: already exists"],
+            cmds_run: &[],
+            change_made: false,
+            noop: false,
         });
     }
 
@@ -109,11 +108,11 @@ mod test {
     fn remove_etherstub_does_exist() {
         assert_actions::<EtherstubRemove>(DoerTest {
             config: DoerTestInput::Example("etherstub/remove-stub.janet"),
-            state_command: SHOW,
-            state_output: "gurp0\noldstub0",
-            log_lines: &["oldstub0: must remove"],
-            commands: &["/usr/sbin/dladm delete-etherstub oldstub0"],
-            changed: true,
+            query_cmds: &[Canned::Out(LIST_ETHERSTUBS, "gurp0\noldstub0")],
+            logged: &["oldstub0: must remove"],
+            cmds_run: &["/usr/sbin/dladm delete-etherstub oldstub0"],
+            change_made: true,
+            noop: false,
         });
     }
 
@@ -121,11 +120,11 @@ mod test {
     fn remove_etherstub_does_not_exist() {
         assert_actions::<EtherstubRemove>(DoerTest {
             config: DoerTestInput::Example("etherstub/remove-stub.janet"),
-            state_command: SHOW,
-            state_output: "gurp0",
-            log_lines: &["oldstub0: does not exist"],
-            commands: &[],
-            changed: false,
+            query_cmds: &[Canned::Out(LIST_ETHERSTUBS, "gurp0")],
+            logged: &["oldstub0: does not exist"],
+            cmds_run: &[],
+            change_made: false,
+            noop: false,
         });
     }
 }

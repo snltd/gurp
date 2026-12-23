@@ -42,14 +42,19 @@ pub enum DoerTestInput<'a> {
     Example(&'a str),
 }
 
+pub enum Canned<'a> {
+    Out(&'a str, &'a str), // command line, stdout
+    Fail(&'a str),         // command line, exits non-zero
+}
+
 #[cfg(test)]
 pub struct DoerTest<'a> {
     pub config: DoerTestInput<'a>,
-    pub state_command: &'a str,
-    pub state_output: &'a str,
-    pub log_lines: &'a [&'a str],
-    pub commands: &'a [&'a str],
-    pub changed: bool,
+    pub query_cmds: &'a [Canned<'a>],
+    pub logged: &'a [&'a str],
+    pub cmds_run: &'a [&'a str],
+    pub noop: bool,
+    pub change_made: bool,
 }
 
 #[cfg(test)]
@@ -59,7 +64,14 @@ pub fn assert_actions<T>(test: DoerTest)
 where
     T: Apply + serde::de::DeserializeOwned,
 {
-    let fake = Rc::new(FakeRunner::new().on(test.state_command, test.state_output));
+    let fake = Rc::new(
+        test.query_cmds
+            .iter()
+            .fold(FakeRunner::new(), |f, c| match c {
+                Canned::Out(cmd, out) => f.on(cmd, out),
+                Canned::Fail(cmd) => f.fail(cmd, ""),
+            }),
+    );
 
     let sut: T = match test.config {
         DoerTestInput::Example(path) => deserialized_example(path),
@@ -70,15 +82,21 @@ where
         }
     };
 
-    let summary = with_runner(fake.clone(), || sut.apply(&ApplyOpts::default())).unwrap();
+    let summary = with_runner(fake.clone(), || {
+        sut.apply(&ApplyOpts {
+            noop: test.noop,
+            ..Default::default()
+        })
+    })
+    .unwrap();
 
-    assert_eq!(fake.ran(), test.commands);
+    assert_eq!(fake.ran(), test.cmds_run);
 
-    for log_line in test.log_lines {
+    for log_line in test.logged {
         assert!(logs_contain(log_line), "logs did not contain '{log_line}'",);
     }
 
-    if test.changed {
+    if test.change_made {
         assert_eq!(summary, ONE_RESOURCE_ONE_CHANGE, "did not return a change");
     } else {
         assert_eq!(
