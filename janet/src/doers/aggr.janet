@@ -8,10 +8,12 @@
     (property "links" [:tuple] :mandatory "Underlying links")
     (property "policy" [:string] :mandatory "Port selection policy"
               :default "L4")
-    (property "lacp-mode" [:string] :optional "LACP mode"
-              :values ["off" "active" "passive"])
-    (property "lacp-timer" [:string] :optional "LACP timer value"
-              :values ["short" "long"])
+    (property "lacp-mode" [:string] :mandatory "LACP mode"
+              :values ["off" "active" "passive"]
+              :default "off")
+    (property "lacp-timer" [:string] :mandatory "LACP timer value"
+              :values ["short" "long"]
+              :default "short")
     (property "address" [:string] :optional "Unicast hardware address"))
 
   (notes

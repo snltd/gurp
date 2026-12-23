@@ -14,6 +14,8 @@ aggr name [`:string`]
 
 |  key  |  type  |  description  |  default  |
 |-------|--------|---------------|-----------|
+| `:lacp-mode` | `string` | LACP mode. Allowed values: "off", "active", "passive". | `"off"` |
+| `:lacp-timer` | `string` | LACP timer value. Allowed values: "short", "long". | `"short"` |
 | `:links` | `tuple` | Underlying links. |  |
 | `:policy` | `string` | Port selection policy. | `"L4"` |
 
@@ -22,8 +24,6 @@ aggr name [`:string`]
 |  key  |  type  |  description  |  default  |
 |-------|--------|---------------|-----------|
 | `:address` | `string` | Unicast hardware address. |  |
-| `:lacp-mode` | `string` | LACP mode. Allowed values: "off", "active", "passive". |  |
-| `:lacp-timer` | `string` | LACP timer value. Allowed values: "short", "long". |  |
 
 ## aggr/remove
 
