@@ -58,7 +58,6 @@ pub struct DoerTest<'a> {
 }
 
 #[cfg(test)]
-#[track_caller]
 #[traced_test]
 pub fn assert_actions<T>(test: DoerTest)
 where
@@ -88,7 +87,7 @@ where
             ..Default::default()
         })
     })
-    .unwrap();
+    .unwrap_or_else(|e| panic!("apply failed: {e:?}"));
 
     assert_eq!(fake.ran(), test.cmds_run);
 

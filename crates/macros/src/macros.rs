@@ -56,7 +56,6 @@ macro_rules! cmd_change_or_noop{
 #[macro_export]
 macro_rules! run_cmd {
     ( $cmd:expr ) => {{
-        let output = $cmd.output()?;
         let output = $crate::runner::exec($cmd)?;
 
         if output.status.success() {
