@@ -481,27 +481,8 @@ impl Applicator {
                 bail!("end of deserializing output");
             }
         };
-        // let host_config: HostConfig = match serde_json::from_str(&self.json_config) {
-        //     Ok(conf) => conf,
-        //     Err(e) => {
-        //         self.display_error(e)?;
-        //         bail!("end of deserializing output");
-        //     }
-        // };
 
         Ok(host_config)
-    }
-
-    fn accumulate(
-        &self,
-        sum: &mut ApplySummary,
-        ids: &mut ChangedIds,
-        result: ApplyResult,
-    ) -> anyhow::Result<()> {
-        let (s, i) = result?;
-        *sum += s;
-        ids.extend(i);
-        Ok(())
     }
 
     fn apply_resources<'a, T: Apply>(
