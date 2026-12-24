@@ -1,13 +1,12 @@
 use crate::executor::execute;
+use crate::types::{Plan, Step};
 use anyhow::Context;
 use common::constants::DLADM_BIN;
 use common::types::{ApplyOpts, ApplySummary};
-use os_types::{GurpId, LinkName};
+use os_types::{GurpId, LinkName, MacAddress};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::process::Command;
-
-use crate::types::{Plan, Step};
 
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "kebab-case")]
@@ -33,7 +32,7 @@ pub struct AggrProps {
     pub policy: String,
     pub lacp_mode: String,
     pub lacp_timer: String,
-    pub mac_address: Option<String>,
+    pub mac_address: Option<MacAddress>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -55,8 +54,18 @@ impl AggrEnsure {
             return Ok(None);
         }
 
-        let links = links(&raw_link_info()?);
-        let props = aggr_props(&raw_aggr_info()?, &self.name)
+        let info = raw_aggr_info().with_context(|| format!("cannot get info for {}", self.name))?;
+        let extended_info = extended_info()
+            .with_context(|| format!("cannot get extended info for {}", self.name))?;
+        let links = links(&extended_info);
+
+        let mac_address = if self.props.mac_address.is_some() {
+            Some(mac_address(&extended_info)?)
+        } else {
+            None
+        };
+
+        let props = aggr_props(&info, mac_address, &self.name)
             .with_context(|| format!("cannot get props for {}", self.name))?;
 
         Ok(Some(AggrState { links, props }))
@@ -127,14 +136,22 @@ impl AggrEnsure {
             cmd.args(["-L", &self.props.lacp_timer]);
         }
 
+        if current.mac_address != self.props.mac_address
+            && let Some(mac_address) = self.props.mac_address
+        {
+            change_str.push_str(&format!(
+                " mac_address: {} -> {}",
+                current.mac_address.unwrap(), // safe
+                mac_address
+            ));
+            cmd.args(["-u", &mac_address.to_string()]);
+        }
+
         cmd.arg(&self.name);
 
         Plan::change(
             format!("{}: modify", self.name),
-            vec![Step::new(
-                format!("{}: modify with {change_str}", self.name),
-                cmd,
-            )],
+            vec![Step::new(change_str, cmd)],
         )
     }
 }
@@ -169,15 +186,16 @@ fn plan_remove(name: &LinkName) -> Step {
     )
 }
 
-fn raw_link_info() -> anyhow::Result<String> {
-    cmd_output!(DLADM_BIN, "show-aggr", "-xpo", "link,port").context("cannot get aggr link info")
+fn extended_info() -> anyhow::Result<String> {
+    cmd_output!(DLADM_BIN, "show-aggr", "-xpo", "link,port,address")
+        .context("cannot get aggr link info")
 }
 
 fn links(raw_link_info: &str) -> BTreeSet<LinkName> {
     raw_link_info
         .lines()
         .filter_map(|l| {
-            let mut chunks = l.split(":");
+            let mut chunks = l.splitn(3, ":");
 
             if let Some(_aggr) = chunks.next()
                 && let Some(link) = chunks.next()
@@ -192,6 +210,22 @@ fn links(raw_link_info: &str) -> BTreeSet<LinkName> {
         .collect()
 }
 
+fn mac_address(raw_link_info: &str) -> anyhow::Result<MacAddress> {
+    let line = raw_link_info
+        .lines()
+        .next()
+        .context("no information in raw extended info")?;
+
+    let raw_addr = line
+        .splitn(2, "::")
+        .last()
+        .context("no MAC address in extended info")?
+        .replace('\\', "");
+
+    println!("{raw_addr}");
+    MacAddress::try_from(raw_addr).context("cannot parse MAC address")
+}
+
 fn raw_aggr_info() -> anyhow::Result<String> {
     cmd_output!(
         DLADM_BIN,
@@ -202,7 +236,11 @@ fn raw_aggr_info() -> anyhow::Result<String> {
     .context("cannot get list of aggrs")
 }
 
-fn aggr_props(raw_info: &str, name: &LinkName) -> Option<AggrProps> {
+fn aggr_props(
+    raw_info: &str,
+    mac_address: Option<MacAddress>,
+    name: &LinkName,
+) -> Option<AggrProps> {
     if let Some(aggr_row) = raw_info
         .lines()
         .find(|l| l.starts_with(&format!("{name}:")))
@@ -219,7 +257,7 @@ fn aggr_props(raw_info: &str, name: &LinkName) -> Option<AggrProps> {
                 policy: policy.to_owned(),
                 lacp_mode: lacp_mode.to_owned(),
                 lacp_timer: lacp_timer.to_owned(),
-                mac_address: None,
+                mac_address,
             })
         } else {
             None
@@ -234,16 +272,24 @@ mod test {
     use super::*;
     use crate::executor::{Canned, DoerTest, DoerTestInput, assert_actions};
     use indoc::indoc;
+    use os_types::MacAddress;
+
+    const CREATE_COMMAND: &str = "/usr/sbin/dladm create-aggr -P L2,L3 -L off -T long -u 02:08:20:30:a8:55 -l vioif1 -l vioif2 -l vioif3 aggr0";
+
+    const EXTENDED_OUTPUT: &str = indoc! {
+          r#"aggr0::2\:8\:20\:30\:a8\:55
+                aggr0:vioif1:2\:8\:20\:5a\:5d\:b0
+                aggr0:vioif2:2\:8\:20\:c\:58\:c2
+                aggr0:vioif3:2\:8\:20\:64\:e7\:5a"#
+    };
 
     #[test]
     fn ensure_when_aggr_does_not_exist() {
         assert_actions::<AggrEnsure>(DoerTest {
-            config: DoerTestInput::Example("aggr/ensure-01.janet"),
+            config: DoerTestInput::Example("aggr/ensure-aggr0.janet"),
             query_cmds: &[Canned::Fail("/usr/sbin/dladm show-aggr -po link aggr0")],
             logged: &["aggr0: must create"],
-            cmds_run: &[
-                "/usr/sbin/dladm create-aggr -P L2,L3 -L off -T long -l vioif1 -l vioif2 -l vioif3 aggr0",
-            ],
+            cmds_run: &[CREATE_COMMAND],
             change_made: true,
             noop: false,
         });
@@ -252,7 +298,7 @@ mod test {
     #[test]
     fn ensure_when_aggr_does_not_exist_noop() {
         assert_actions::<AggrEnsure>(DoerTest {
-            config: DoerTestInput::Example("aggr/ensure-01.janet"),
+            config: DoerTestInput::Example("aggr/ensure-aggr0.janet"),
             query_cmds: &[Canned::Fail("/usr/sbin/dladm show-aggr -po link aggr0")],
             logged: &["aggr0: must create"],
             cmds_run: &[],
@@ -264,15 +310,12 @@ mod test {
     #[test]
     fn ensure_when_aggr_exists_and_is_correct() {
         assert_actions::<AggrEnsure>(DoerTest {
-            config: DoerTestInput::Example("aggr/ensure-01.janet"),
+            config: DoerTestInput::Example("aggr/ensure-aggr0.janet"),
             query_cmds: &[
                 Canned::Out("/usr/sbin/dladm show-aggr -po link aggr0", "aggr0"),
                 Canned::Out(
-                    "/usr/sbin/dladm show-aggr -xpo link,port",
-                    indoc! { "aggr0:
-                                aggr0:vioif1
-                                aggr0:vioif2
-                                aggr0:vioif3" },
+                    "/usr/sbin/dladm show-aggr -xpo link,port,address",
+                    EXTENDED_OUTPUT,
                 ),
                 Canned::Out(
                     "/usr/sbin/dladm show-aggr -po link,policy,addrpolicy,lacpactivity,lacptimer",
@@ -289,14 +332,16 @@ mod test {
     #[test]
     fn ensure_when_aggr_exists_but_links_and_policy_are_incorrect() {
         assert_actions::<AggrEnsure>(DoerTest {
-            config: DoerTestInput::Example("aggr/ensure-01.janet"),
+            config: DoerTestInput::Example("aggr/ensure-aggr0.janet"),
             query_cmds: &[
                 Canned::Out("/usr/sbin/dladm show-aggr -po link aggr0", "aggr0"),
                 Canned::Out(
-                    "/usr/sbin/dladm show-aggr -xpo link,port",
-                    indoc! { "aggr0:
-                                aggr0:vioif1
-                                aggr0:vioif2" },
+                    "/usr/sbin/dladm show-aggr -xpo link,port,address",
+                    indoc! {
+                      r#"aggr0::2\:8\:20\:5a\:5d\:b0
+                            aggr0:vioif1:2\:8\:20\:5a\:5d\:b0
+                            aggr0:vioif2:2\:8\:20\:c\:58\:c2"#
+                    },
                 ),
                 Canned::Out(
                     "/usr/sbin/dladm show-aggr -po link,policy,addrpolicy,lacpactivity,lacptimer",
@@ -304,10 +349,34 @@ mod test {
                 ),
             ],
             logged: &["aggr0: must recreate [incorrect links]"],
-            cmds_run: &[
-                "/usr/sbin/dladm delete-aggr aggr0",
-                "/usr/sbin/dladm create-aggr -P L2,L3 -L off -T long -l vioif1 -l vioif2 -l vioif3 aggr0",
+            cmds_run: &["/usr/sbin/dladm delete-aggr aggr0", CREATE_COMMAND],
+            change_made: true,
+            noop: false,
+        });
+    }
+
+    #[test]
+    fn ensure_when_aggr_exists_but_mac_address_is_incorrect() {
+        assert_actions::<AggrEnsure>(DoerTest {
+            config: DoerTestInput::Example("aggr/ensure-aggr0.janet"),
+            query_cmds: &[
+                Canned::Out("/usr/sbin/dladm show-aggr -po link aggr0", "aggr0"),
+                Canned::Out(
+                    "/usr/sbin/dladm show-aggr -xpo link,port,address",
+                    indoc! {
+                      r#"aggr0::2\:8\:20\:5a\:5d\:b0
+                            aggr0:vioif1:2\:8\:20\:5a\:5d\:b0
+                            aggr0:vioif2:2\:8\:20\:c\:58\:c2
+                            aggr0:vioif3:2\:8\:20\:64\:e7\:5a"#
+                    },
+                ),
+                Canned::Out(
+                    "/usr/sbin/dladm show-aggr -po link,policy,addrpolicy,lacpactivity,lacptimer",
+                    "aggr0:L2,L3:auto:off:long",
+                ),
             ],
+            logged: &["aggr0: modify mac_address: 02:08:20:5a:5d:b0 -> 02:08:20:30:a8:55"],
+            cmds_run: &["/usr/sbin/dladm modify-aggr -u 02:08:20:30:a8:55 aggr0"],
             change_made: true,
             noop: false,
         });
@@ -316,24 +385,19 @@ mod test {
     #[test]
     fn ensure_when_aggr_exists_but_lacp_mode_and_policy_are_incorrect() {
         assert_actions::<AggrEnsure>(DoerTest {
-            config: DoerTestInput::Example("aggr/ensure-01.janet"),
+            config: DoerTestInput::Example("aggr/ensure-aggr0.janet"),
             query_cmds: &[
                 Canned::Out("/usr/sbin/dladm show-aggr -po link aggr0", "aggr0"),
                 Canned::Out(
-                    "/usr/sbin/dladm show-aggr -xpo link,port",
-                    indoc! { "aggr0:
-                                aggr0:vioif1
-                                aggr0:vioif2
-                                aggr0:vioif3" },
+                    "/usr/sbin/dladm show-aggr -xpo link,port,address",
+                    EXTENDED_OUTPUT,
                 ),
                 Canned::Out(
                     "/usr/sbin/dladm show-aggr -po link,policy,addrpolicy,lacpactivity,lacptimer",
                     "aggr0:L4:auto:active:long",
                 ),
             ],
-            logged: &[
-                "aggr0: modify with aggr0: modify policy: L4 -> L2,L3 lacp_mode: active -> off",
-            ],
+            logged: &["aggr0: modify policy: L4 -> L2,L3 lacp_mode: active -> off"],
             cmds_run: &["/usr/sbin/dladm modify-aggr -P L2,L3 -L off aggr0"],
             change_made: true,
             noop: false,
@@ -343,7 +407,7 @@ mod test {
     #[test]
     fn remove_when_aggr_does_not_exist() {
         assert_actions::<AggrRemove>(DoerTest {
-            config: DoerTestInput::Example("aggr/remove-01.janet"),
+            config: DoerTestInput::Example("aggr/remove-aggr1.janet"),
             query_cmds: &[Canned::Fail("/usr/sbin/dladm show-aggr -po link aggr1")],
             logged: &["aggr1: does not exist"],
             cmds_run: &[],
@@ -355,7 +419,7 @@ mod test {
     #[test]
     fn remove_when_aggr_exists() {
         assert_actions::<AggrRemove>(DoerTest {
-            config: DoerTestInput::Example("aggr/remove-01.janet"),
+            config: DoerTestInput::Example("aggr/remove-aggr1.janet"),
             query_cmds: &[Canned::Out(
                 "/usr/sbin/dladm show-aggr -po link aggr1",
                 "aggr1",
@@ -370,7 +434,7 @@ mod test {
     #[test]
     fn remove_when_aggr_exists_noop() {
         assert_actions::<AggrRemove>(DoerTest {
-            config: DoerTestInput::Example("aggr/remove-01.janet"),
+            config: DoerTestInput::Example("aggr/remove-aggr1.janet"),
             query_cmds: &[Canned::Out(
                 "/usr/sbin/dladm show-aggr -po link aggr1",
                 "aggr1",
@@ -387,16 +451,21 @@ mod test {
         assert_eq!(
             BTreeSet::from([
                 LinkName::new("vioif1").unwrap(),
+                LinkName::new("vioif3").unwrap(),
                 LinkName::new("vioif2").unwrap()
             ]),
-            links(indoc! {
-            "aggr0:
-                aggr0:vioif2
-                aggr0:vioif1"
-              })
+            links(EXTENDED_OUTPUT)
         );
 
         assert_eq!(BTreeSet::new(), links(""));
+    }
+
+    #[test]
+    fn mac_address_is_extracted_correctly() {
+        assert_eq!(
+            MacAddress::try_from("2:8:20:30:a8:55").unwrap(),
+            mac_address(EXTENDED_OUTPUT).unwrap()
+        );
     }
 
     #[test]
@@ -413,7 +482,7 @@ mod test {
                 lacp_mode: "off".to_owned(),
                 mac_address: None,
             },
-            aggr_props(raw_output, &LinkName::new("aggr0").unwrap(),).unwrap()
+            aggr_props(raw_output, None, &LinkName::new("aggr0").unwrap(),).unwrap()
         );
 
         assert_eq!(
@@ -421,14 +490,19 @@ mod test {
                 policy: "L2".to_owned(),
                 lacp_timer: "long".to_owned(),
                 lacp_mode: "active".to_owned(),
-                mac_address: None,
+                mac_address: Some(MacAddress::try_from("02:08:20:5a:5d:b0").unwrap()),
             },
-            aggr_props(raw_output, &LinkName::new("aggr1").unwrap(),).unwrap()
+            aggr_props(
+                raw_output,
+                Some(MacAddress::try_from("2:8:20:5a:5d:b0").unwrap()),
+                &LinkName::new("aggr1").unwrap(),
+            )
+            .unwrap()
         );
 
         assert_eq!(
             None,
-            aggr_props(raw_output, &LinkName::new("aggr2").unwrap())
+            aggr_props(raw_output, None, &LinkName::new("aggr2").unwrap())
         );
     }
 }

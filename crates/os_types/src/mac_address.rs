@@ -15,6 +15,14 @@ impl TryFrom<String> for MacAddress {
     }
 }
 
+impl TryFrom<&str> for MacAddress {
+    type Error = anyhow::Error;
+
+    fn try_from(s: &str) -> Result<Self, Self::Error> {
+        s.parse()
+    }
+}
+
 impl FromStr for MacAddress {
     type Err = anyhow::Error;
 

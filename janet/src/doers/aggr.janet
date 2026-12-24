@@ -14,7 +14,7 @@
     (property "lacp-timer" [:string] :mandatory "LACP timer value"
               :values ["short" "long"]
               :default "short")
-    (property "address" [:string] :optional "Unicast hardware address"))
+    (property "mac-address" [:string] :optional "Unicast hardware address"))
 
   (notes
     "Changing the underlying links forces removal and re-creation of the aggr."
