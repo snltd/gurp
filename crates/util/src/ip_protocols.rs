@@ -43,7 +43,7 @@ fn modify_list_property(
     }
 
     if !opts.noop {
-        let _stdout = run_cmd!(cmd)
+        let _stdout = run_cmd!(&mut cmd)
             .with_context(|| format!("failed to set ip property {property} to {value}"))?;
     }
 
@@ -116,7 +116,7 @@ pub fn align_property(args: &AlignIpPropArg, opts: &ApplyOpts) -> anyhow::Result
         let mut cmd = construct_ipadm_prop_cmd(args);
 
         if !opts.noop {
-            let _stdout = run_cmd!(cmd).context("failed to run ipadm")?;
+            let _stdout = run_cmd!(&mut cmd).context("failed to run ipadm")?;
         }
 
         Ok(true)

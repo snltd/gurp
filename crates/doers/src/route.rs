@@ -91,7 +91,7 @@ impl RouteEnsure {
             tracing::debug!(command = cmd::to_string(&cmd));
 
             if !opts.noop {
-                run_cmd!(cmd).context("error running route command")?;
+                run_cmd!(&mut cmd).context("error running route command")?;
             }
 
             Ok(ONE_RESOURCE_ONE_CHANGE)

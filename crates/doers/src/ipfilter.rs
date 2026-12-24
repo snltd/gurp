@@ -101,7 +101,7 @@ pub fn collect_and_ensure(filter_list: &EnsureList, opts: &ApplyOpts) -> ApplyRe
             let before_change =
                 cmd_output!(IPFSTAT_BIN, "-io").context("failed to get ipfstat status")?;
 
-            run_cmd!(reload_cmd).context("failed to reload ipfilter rules")?;
+            run_cmd!(&mut reload_cmd).context("failed to reload ipfilter rules")?;
 
             let after_change =
                 cmd_output!(IPFSTAT_BIN, "-io").context("failed to get ipfstat status")?;
@@ -129,7 +129,7 @@ impl IpfilterRemove {
             let mut cmd = cmd!(IPF_BIN, "-Fa");
 
             if !opts.noop {
-                run_cmd!(cmd).context("failed to flush ipfilter rules")?;
+                run_cmd!(&mut cmd).context("failed to flush ipfilter rules")?;
             }
 
             ret = ONE_RESOURCE_ONE_CHANGE;

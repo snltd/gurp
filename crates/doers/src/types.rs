@@ -44,15 +44,84 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Error;
 use std::collections::BTreeSet;
+use std::process::Command;
 use std::thread;
 use std::time::Duration;
 use util::info;
 
+pub struct Plan {
+    /// What was found when looking at the system, logged at debug so we can say "nothing to do"
+    pub finding: String,
+    pub steps: Vec<Step>,
+}
+
+impl Plan {
+    pub fn unchanged(finding: impl Into<String>) -> Self {
+        Self {
+            finding: finding.into(),
+            steps: Vec::new(),
+        }
+    }
+
+    pub fn change(finding: impl Into<String>, steps: Vec<Step>) -> Self {
+        Self {
+            finding: finding.into(),
+            steps,
+        }
+    }
+}
+
+pub struct Step {
+    pub desc: String,
+    pub cmd: Command,
+}
+
+impl Step {
+    pub fn new(desc: impl Into<String>, cmd: Command) -> Self {
+        Self {
+            desc: desc.into(),
+            cmd,
+        }
+    }
+}
+
 pub(crate) type ApplyResult = anyhow::Result<(ApplySummary, ChangedIds)>;
+
+pub trait Planned {
+    type Extant;
+    fn id(&self) -> &GurpId;
+    fn query(&self) -> anyhow::Result<Self::Extant>;
+    fn plan(&self, extant: &Self::Extant) -> Plan;
+}
+
+impl<T: Planned> Apply for T {
+    fn id(&self) -> &GurpId {
+        Planned::id(self)
+    }
+
+    fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
+        crate::executor::execute(self.plan(&self.query()?), opts)
+    }
+}
 
 pub trait Apply {
     fn id(&self) -> &GurpId;
     fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary>;
+}
+
+#[derive(Default)]
+struct Acc {
+    sum: ApplySummary,
+    ids: ChangedIds,
+}
+
+impl Acc {
+    fn add(&mut self, r: ApplyResult) -> anyhow::Result<()> {
+        let (s, i) = r?;
+        self.sum += s;
+        self.ids.extend(i);
+        Ok(())
+    }
 }
 
 #[derive(Deserialize, Debug)]
@@ -412,27 +481,8 @@ impl Applicator {
                 bail!("end of deserializing output");
             }
         };
-        // let host_config: HostConfig = match serde_json::from_str(&self.json_config) {
-        //     Ok(conf) => conf,
-        //     Err(e) => {
-        //         self.display_error(e)?;
-        //         bail!("end of deserializing output");
-        //     }
-        // };
 
         Ok(host_config)
-    }
-
-    fn accumulate(
-        &self,
-        sum: &mut ApplySummary,
-        ids: &mut ChangedIds,
-        result: ApplyResult,
-    ) -> anyhow::Result<()> {
-        let (s, i) = result?;
-        *sum += s;
-        ids.extend(i);
-        Ok(())
     }
 
     fn apply_resources<'a, T: Apply>(
@@ -494,82 +544,84 @@ impl Applicator {
         Ok((apply_summary, changed_ids))
     }
 
-    #[rustfmt::skip]
     fn apply_ensure(&self, res: &EnsureResources, opts: &ApplyOpts) -> ApplyResult {
-        let mut sum = ApplySummary::default();
-        let mut ids = ChangedIds::new();
+        let mut acc = Acc {
+            sum: ApplySummary::default(),
+            ids: ChangedIds::new(),
+        };
 
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.system_cert, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.publisher, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.etherstub, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.vnic, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.vlan, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.aggr, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.ip_interface, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.ipmp, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.ip_address, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.bridge, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.route, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.ip_properties, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.network_flow, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.zfs, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.zone, opts))?;
-        self.accumulate(&mut sum, &mut ids, crate::ipfilter::collect_and_ensure(&res.ipfilter, opts))?;
-        self.accumulate(&mut sum, &mut ids, crate::ipnat::collect_and_ensure(&res.ipnat, opts))?;
-        self.accumulate(&mut sum, &mut ids, crate::pkg::collect_and_ensure(&res.pkg, opts))?;
-        self.accumulate(&mut sum, &mut ids, crate::pkgin::collect_and_ensure(&res.pkgin, opts))?;
-        self.accumulate(&mut sum, &mut ids, crate::apk::collect_and_ensure(&res.apk, opts))?;
-        self.accumulate(&mut sum, &mut ids, crate::gem::collect_and_ensure(&res.gem, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.group, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.user, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.cron, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.directory, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.file, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.file_line, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.link, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.smf, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.svcprop, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.misc, opts))?;
+        acc.add(self.apply_resources(&res.system_cert, opts))?;
+        acc.add(self.apply_resources(&res.publisher, opts))?;
+        acc.add(self.apply_resources(&res.etherstub, opts))?;
+        acc.add(self.apply_resources(&res.vnic, opts))?;
+        acc.add(self.apply_resources(&res.vlan, opts))?;
+        acc.add(self.apply_resources(&res.aggr, opts))?;
+        acc.add(self.apply_resources(&res.ip_interface, opts))?;
+        acc.add(self.apply_resources(&res.ipmp, opts))?;
+        acc.add(self.apply_resources(&res.ip_address, opts))?;
+        acc.add(self.apply_resources(&res.bridge, opts))?;
+        acc.add(self.apply_resources(&res.route, opts))?;
+        acc.add(self.apply_resources(&res.ip_properties, opts))?;
+        acc.add(self.apply_resources(&res.network_flow, opts))?;
+        acc.add(self.apply_resources(&res.zfs, opts))?;
+        acc.add(self.apply_resources(&res.zone, opts))?;
+        acc.add(crate::ipfilter::collect_and_ensure(&res.ipfilter, opts))?;
+        acc.add(crate::ipnat::collect_and_ensure(&res.ipnat, opts))?;
+        acc.add(crate::pkg::collect_and_ensure(&res.pkg, opts))?;
+        acc.add(crate::pkgin::collect_and_ensure(&res.pkgin, opts))?;
+        acc.add(crate::apk::collect_and_ensure(&res.apk, opts))?;
+        acc.add(crate::gem::collect_and_ensure(&res.gem, opts))?;
+        acc.add(self.apply_resources(&res.group, opts))?;
+        acc.add(self.apply_resources(&res.user, opts))?;
+        acc.add(self.apply_resources(&res.cron, opts))?;
+        acc.add(self.apply_resources(&res.directory, opts))?;
+        acc.add(self.apply_resources(&res.file, opts))?;
+        acc.add(self.apply_resources(&res.file_line, opts))?;
+        acc.add(self.apply_resources(&res.link, opts))?;
+        acc.add(self.apply_resources(&res.smf, opts))?;
+        acc.add(self.apply_resources(&res.svcprop, opts))?;
+        acc.add(self.apply_resources(&res.misc, opts))?;
 
-        Ok((sum, ids))
+        Ok((acc.sum, acc.ids))
     }
 
-    #[rustfmt::skip]
     fn apply_remove(&self, res: &RemoveResources, opts: &ApplyOpts) -> ApplyResult {
-        let mut sum = ApplySummary::default();
-        let mut ids = ChangedIds::new();
+        let mut acc = Acc {
+            sum: ApplySummary::default(),
+            ids: ChangedIds::new(),
+        };
 
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.link, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.file_line, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.file, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.directory, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.svcprop, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.smf, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.cron, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.user, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.group, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.publisher, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.system_cert, opts))?;
-        self.accumulate(&mut sum, &mut ids, crate::gem::collect_and_remove(&res.gem, opts))?;
-        self.accumulate(&mut sum, &mut ids, crate::pkg::collect_and_remove(&res.pkg, opts))?;
-        self.accumulate(&mut sum, &mut ids, crate::pkgin::collect_and_remove(&res.pkgin, opts))?;
-        self.accumulate(&mut sum, &mut ids, crate::apk::collect_and_remove(&res.apk, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.ipnat, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.ipfilter, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.zone, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.zfs, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.bridge, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.network_flow, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.route, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.ip_address, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.ipmp, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.ip_interface, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.vlan, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.aggr, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.vnic, opts))?;
-        self.accumulate(&mut sum, &mut ids, self.apply_resources(&res.etherstub, opts))?;
+        acc.add(self.apply_resources(&res.link, opts))?;
+        acc.add(self.apply_resources(&res.file_line, opts))?;
+        acc.add(self.apply_resources(&res.file, opts))?;
+        acc.add(self.apply_resources(&res.directory, opts))?;
+        acc.add(self.apply_resources(&res.svcprop, opts))?;
+        acc.add(self.apply_resources(&res.smf, opts))?;
+        acc.add(self.apply_resources(&res.cron, opts))?;
+        acc.add(self.apply_resources(&res.user, opts))?;
+        acc.add(self.apply_resources(&res.group, opts))?;
+        acc.add(self.apply_resources(&res.publisher, opts))?;
+        acc.add(self.apply_resources(&res.system_cert, opts))?;
+        acc.add(crate::gem::collect_and_remove(&res.gem, opts))?;
+        acc.add(crate::pkg::collect_and_remove(&res.pkg, opts))?;
+        acc.add(crate::pkgin::collect_and_remove(&res.pkgin, opts))?;
+        acc.add(crate::apk::collect_and_remove(&res.apk, opts))?;
+        acc.add(self.apply_resources(&res.ipnat, opts))?;
+        acc.add(self.apply_resources(&res.ipfilter, opts))?;
+        acc.add(self.apply_resources(&res.zone, opts))?;
+        acc.add(self.apply_resources(&res.zfs, opts))?;
+        acc.add(self.apply_resources(&res.bridge, opts))?;
+        acc.add(self.apply_resources(&res.network_flow, opts))?;
+        acc.add(self.apply_resources(&res.route, opts))?;
+        acc.add(self.apply_resources(&res.ip_address, opts))?;
+        acc.add(self.apply_resources(&res.ipmp, opts))?;
+        acc.add(self.apply_resources(&res.ip_interface, opts))?;
+        acc.add(self.apply_resources(&res.vlan, opts))?;
+        acc.add(self.apply_resources(&res.aggr, opts))?;
+        acc.add(self.apply_resources(&res.vnic, opts))?;
+        acc.add(self.apply_resources(&res.etherstub, opts))?;
 
-        Ok((sum, ids))
+        Ok((acc.sum, acc.ids))
     }
 
     fn apply(

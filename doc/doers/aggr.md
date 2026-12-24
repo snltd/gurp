@@ -14,6 +14,8 @@ aggr name [`:string`]
 
 |  key  |  type  |  description  |  default  |
 |-------|--------|---------------|-----------|
+| `:lacp-mode` | `string` | LACP mode. Allowed values: "off", "active", "passive". | `"off"` |
+| `:lacp-timer` | `string` | LACP timer value. Allowed values: "short", "long". | `"short"` |
 | `:links` | `tuple` | Underlying links. |  |
 | `:policy` | `string` | Port selection policy. | `"L4"` |
 
@@ -21,9 +23,7 @@ aggr name [`:string`]
 
 |  key  |  type  |  description  |  default  |
 |-------|--------|---------------|-----------|
-| `:address` | `string` | Unicast hardware address. |  |
-| `:lacp-mode` | `string` | LACP mode. Allowed values: "off", "active", "passive". |  |
-| `:lacp-timer` | `string` | LACP timer value. Allowed values: "short", "long". |  |
+| `:mac-address` | `string` | Unicast hardware address. |  |
 
 ## aggr/remove
 
@@ -50,6 +50,7 @@ None
 (aggr/ensure "aggr0"
              :lacp-timer "long"
              :policy "L2,L3"
+             :mac-address "2:8:20:30:a8:55"
              :links ["vioif1" "vioif2" "vioif3"])
 ```
 

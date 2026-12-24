@@ -26,6 +26,7 @@
 - Improve DSL docs.
 - Gracefully handle "update from server" control data when applying a local
   file.
+- Refactor doers and improve testing, fixing minor bugs and edge cases.
 - DSL `pathcat` function now preserves trailing slashes.
 
 ## v2.5.0 (2026-10-23)

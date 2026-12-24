@@ -7,6 +7,7 @@ pub mod bridge;
 pub mod cron;
 pub mod directory;
 pub mod etherstub;
+pub mod executor;
 pub mod file;
 pub mod file_line;
 pub mod gem;
