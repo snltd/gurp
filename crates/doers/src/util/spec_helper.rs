@@ -1,65 +1,32 @@
-use crate::types::{Plan, Step};
-use anyhow::Context;
-use common::cmd;
+use crate::util::apply::Apply;
 use common::constants::{ONE_RESOURCE_NO_CHANGE, ONE_RESOURCE_ONE_CHANGE};
-use common::types::{ApplyOpts, ApplySummary};
+use common::types::ApplyOpts;
+use macros::runner::{FakeRunner, with_runner};
+use std::rc::Rc;
+use tester::{deserialized_example, janet2json};
+use tracing_test::traced_test;
 
-pub fn execute(plan: Plan, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
-    if plan.steps.is_empty() {
-        tracing::debug!("{}", plan.finding);
-        return Ok(ONE_RESOURCE_NO_CHANGE);
-    }
-
-    tracing::info!("{}", plan.finding);
-
-    for Step { desc, mut cmd } in plan.steps {
-        if opts.noop {
-            tracing::info!("{} [noop]", desc);
-            tracing::debug!(command = cmd::to_string(&cmd));
-        } else {
-            tracing::info!("{}", desc);
-            tracing::debug!(command = cmd::to_string(&cmd));
-            run_cmd!(&mut cmd)
-                .with_context(|| format!("failed to run {}", cmd::to_string(&cmd)))?;
-        }
-    }
-
-    Ok(ONE_RESOURCE_ONE_CHANGE)
-}
-
-#[cfg(test)]
-use {
-    crate::types::Apply,
-    macros::runner::{FakeRunner, with_runner},
-    std::rc::Rc,
-    tester::{deserialized_example, janet2json},
-    tracing_test::traced_test,
-};
-
-#[cfg(test)]
-pub enum DoerTestInput<'a> {
+pub(crate) enum DoerTestInput<'a> {
     Literal(&'a str),
     Example(&'a str),
 }
 
-pub enum Canned<'a> {
+pub(crate) enum Canned<'a> {
     Out(&'a str, &'a str), // command line, stdout
     Fail(&'a str),         // command line, exits non-zero
 }
 
-#[cfg(test)]
-pub struct DoerTest<'a> {
-    pub config: DoerTestInput<'a>,
-    pub query_cmds: &'a [Canned<'a>],
-    pub logged: &'a [&'a str],
-    pub cmds_run: &'a [&'a str],
-    pub noop: bool,
-    pub change_made: bool,
+pub(crate) struct DoerTest<'a> {
+    pub(crate) config: DoerTestInput<'a>,
+    pub(crate) query_cmds: &'a [Canned<'a>],
+    pub(crate) logged: &'a [&'a str],
+    pub(crate) cmds_run: &'a [&'a str],
+    pub(crate) noop: bool,
+    pub(crate) change_made: bool,
 }
 
-#[cfg(test)]
 #[traced_test]
-pub fn assert_actions<T>(test: DoerTest)
+pub(crate) fn assert_actions<T>(test: DoerTest)
 where
     T: Apply + serde::de::DeserializeOwned,
 {

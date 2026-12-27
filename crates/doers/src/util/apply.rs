@@ -35,7 +35,7 @@ use crate::zone::{ZoneEnsure, ZoneRemove};
 use anyhow::{Context, bail};
 use bytesize::ByteSize;
 use camino::Utf8PathBuf;
-use common::types::{ApplyOpts, ApplySummary, ChangedIds, JsonConfig};
+use common::types::{ApplyOpts, ApplyResult, ApplySummary, ChangedIds, JsonConfig};
 use gurptel::runtime_stats;
 use os_types::GurpId;
 use owo_colors::OwoColorize;
@@ -44,65 +44,9 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Error;
 use std::collections::BTreeSet;
-use std::process::Command;
 use std::thread;
 use std::time::Duration;
 use util::info;
-
-pub struct Plan {
-    /// What was found when looking at the system, logged at debug so we can say "nothing to do"
-    pub finding: String,
-    pub steps: Vec<Step>,
-}
-
-impl Plan {
-    pub fn unchanged(finding: impl Into<String>) -> Self {
-        Self {
-            finding: finding.into(),
-            steps: Vec::new(),
-        }
-    }
-
-    pub fn change(finding: impl Into<String>, steps: Vec<Step>) -> Self {
-        Self {
-            finding: finding.into(),
-            steps,
-        }
-    }
-}
-
-pub struct Step {
-    pub desc: String,
-    pub cmd: Command,
-}
-
-impl Step {
-    pub fn new(desc: impl Into<String>, cmd: Command) -> Self {
-        Self {
-            desc: desc.into(),
-            cmd,
-        }
-    }
-}
-
-pub(crate) type ApplyResult = anyhow::Result<(ApplySummary, ChangedIds)>;
-
-pub trait Planned {
-    type Extant;
-    fn id(&self) -> &GurpId;
-    fn query(&self) -> anyhow::Result<Self::Extant>;
-    fn plan(&self, extant: &Self::Extant) -> Plan;
-}
-
-impl<T: Planned> Apply for T {
-    fn id(&self) -> &GurpId {
-        Planned::id(self)
-    }
-
-    fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
-        crate::executor::execute(self.plan(&self.query()?), opts)
-    }
-}
 
 pub trait Apply {
     fn id(&self) -> &GurpId;
