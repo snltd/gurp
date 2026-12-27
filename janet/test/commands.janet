@@ -19,7 +19,7 @@
              "Mandatory Properties"
              "Optional Properties"
              "(bridge/remove \"unwanted\")")
-    4))
+    3))
 
 (deftest help-for-helper
   (test

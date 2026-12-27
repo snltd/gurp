@@ -10,27 +10,27 @@
   (import-tests "bridge")
 
   (test *collector*
-    @{:ensure @{"bridge" @[{:_id "/test-role/bridge/basic"
+    @{:ensure @{"bridge" @[{:_id "/test-role/bridge/example"
                             :force-protocol 3
                             :forward-delay 15
                             :hello-time 2
                             :max-age 20
-                            :name "basic"
+                            :name "example"
                             :priority 32768
                             :protect "stp"
                             :role "test-role"}
-                           {:_id "/test-role/bridge/with_links"
+                           {:_id "/test-role/bridge/example"
                             :force-protocol 3
                             :forward-delay 15
                             :hello-time 2
                             :links ["stub1" "stub2"]
                             :max-age 27
-                            :name "with_links"
+                            :name "example"
                             :priority 4096
                             :protect "stp"
                             :role "test-role"}]}
-      :remove @{"bridge" @[{:_id "/test-role/bridge/unwanted"
-                            :name "unwanted"
+      :remove @{"bridge" @[{:_id "/test-role/bridge/example"
+                            :name "example"
                             :role "test-role"}]}}))
 
 (deftest bridge-error

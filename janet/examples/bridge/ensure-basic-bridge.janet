@@ -1,1 +1,1 @@
-(bridge/ensure "basic")
+(bridge/ensure "example")
