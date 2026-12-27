@@ -5,13 +5,15 @@ pub fn log_error(cmd: &Command, output: Output) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let exit_code = &output.status.code();
+
     tracing::error!(
         command = cmd,
         exit_code = exit_code,
         stdout = stdout,
         stderr = stderr
     );
-    "error running external command".to_owned()
+
+    format!("error running external command '{cmd}'")
 }
 
 /// Builds a command from its args, returning a Command. Logs the constructed command
@@ -117,8 +119,10 @@ macro_rules! cmd_output {
 macro_rules! cmd_success {
     ( $bin:expr, $( $arg:expr ),+ $(,)? ) => {{
         let mut cmd = $crate::cmd!($bin, $($arg), +);
-        let output = $crate::runner::exec(&mut cmd)?;
-        Ok(output.status.success())
+        match $crate::runner::exec(&mut cmd) {
+            Ok(output) => output.status.success(),
+            Err(_) => false,
+        }
      }};
 }
 
@@ -135,14 +139,14 @@ mod test {
     use predicates::prelude::*;
 
     #[test]
-    fn test_cmd_macro_valid_command() {
+    fn cmd_valid_and_returns_true() {
         let mut cmd = cmd!("/usr/bin/true");
         let result = cmd.output().unwrap();
         assert!(result.status.success());
     }
 
     #[test]
-    fn test_cmd_macro_valid_command_with_args() {
+    fn cmd_valid_with_option_and_arg() {
         let mut cmd = cmd!("/bin/ls", "-l", "/");
         let result = cmd.output().unwrap();
         assert!(result.status.success());
@@ -151,22 +155,40 @@ mod test {
     }
 
     #[test]
-    fn test_cmd_macro_invalid_command() {
+    fn cmd_path_not_found() {
         let mut cmd = cmd!("/bin/nonsense", "-o", "rubbish");
         assert!(cmd.status().is_err());
     }
 
     #[test]
-    fn test_cmd_output_macro_valid_command_with_args() -> anyhow::Result<()> {
+    fn cmd_output_valid_with_args() -> anyhow::Result<()> {
         let output = cmd_output!("/bin/echo", "merp", "merp", "merp")?;
         assert_eq!("merp merp merp", &output);
         Ok(())
     }
 
     #[test]
-    fn test_cmd_output_macro_invalid_command() -> anyhow::Result<()> {
+    fn cmd_output_path_not_found() -> anyhow::Result<()> {
         let result = cmd_output!("/bin/nonsense", "merp", "merp", "merp");
         assert!(result.is_err());
         Ok(())
+    }
+
+    #[test]
+    fn cmd_success_valid_and_returns_true() {
+        assert!(cmd_success!("/usr/bin/ls", "/"));
+    }
+
+    #[test]
+    fn cmd_success_valid_and_returns_false() {
+        assert!(!cmd_success!(
+            "/usr/bin/ls",
+            "/no/such/thing/as/this/i.hope"
+        ));
+    }
+
+    #[test]
+    fn cmd_success_invalid_command() {
+        assert!(!cmd_success!("/usr/bin/no/such/thing/as/this", "either"));
     }
 }

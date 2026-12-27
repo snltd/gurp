@@ -5,7 +5,7 @@ use crate::apply::types::{ApplyStatus, FailPhase};
 use camino::{Utf8Path, Utf8PathBuf};
 use common::constants::{GURP_DIR_REPORT, GURP_LOCKFILE};
 use common::types::{ApplyOpts, ApplySummary, CompileError};
-use doers::types::Applicator;
+use doers::util::apply::Applicator;
 use gurptel::{flush, types::TelemetryProviders};
 use jiff::{SignedDuration, Timestamp};
 use std::process::ExitCode;

@@ -43,7 +43,7 @@ pub struct ZfsRemove {
 impl ZfsEnsure {
     pub fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
         let fs = &self.name;
-        if !zfs_exists(fs)? {
+        if !zfs_exists(fs) {
             if self.create_from.is_some() {
                 self.create_filesystem_from_snapshot(opts)
             } else {
@@ -164,7 +164,7 @@ impl ZfsRemove {
     pub fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
         tracing::debug!("zfs: looking for {}", self.name);
 
-        if zfs_exists(&self.name)? {
+        if zfs_exists(&self.name) {
             tracing::info!("removing filesystem: {}", self.name);
             remove_filesystem(&self.name, opts)
         } else {
@@ -207,7 +207,7 @@ fn zfs_state(name: &str) -> anyhow::Result<ZfsProperties> {
     Ok(ret)
 }
 
-pub fn zfs_exists(name: &str) -> anyhow::Result<bool> {
+pub fn zfs_exists(name: &str) -> bool {
     cmd_success!(*ZFS_BIN_PATH, "list", "-Ho", "name", name)
 }
 

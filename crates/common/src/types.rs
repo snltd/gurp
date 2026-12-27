@@ -131,6 +131,8 @@ impl AddAssign for ApplySummary {
     }
 }
 
+pub type ApplyResult = anyhow::Result<(ApplySummary, ChangedIds)>;
+
 /// Compilation can fail at numerous points. We use this enum to tell the user where.
 #[derive(Debug, thiserror::Error)]
 pub enum CompileError {

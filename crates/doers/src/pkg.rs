@@ -1,7 +1,7 @@
-use crate::types::ApplyResult;
 use anyhow::Context;
 use common::cmd;
 use common::constants::{NO_RESOURCES_TO_CHANGE, PKG_BIN};
+use common::types::ApplyResult;
 use common::types::{ApplyOpts, ApplySummary, ChangedIds};
 use os_types::GurpId;
 use serde::Deserialize;

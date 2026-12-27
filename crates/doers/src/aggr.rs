@@ -1,5 +1,4 @@
-use crate::executor::execute;
-use crate::types::{Plan, Step};
+use crate::util::{Drift, Plan, Step, plan};
 use anyhow::Context;
 use common::constants::DLADM_BIN;
 use common::types::{ApplyOpts, ApplySummary};
@@ -15,6 +14,7 @@ pub struct AggrEnsure {
     #[serde(rename = "_id")]
     pub id: GurpId,
     pub name: LinkName,
+    #[serde(default)]
     pub links: BTreeSet<LinkName>,
     #[serde(flatten)]
     pub props: AggrProps,
@@ -45,12 +45,12 @@ pub struct AggrRemove {
 
 impl AggrEnsure {
     pub fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
-        let extant = self.query()?; // all the I/O
-        execute(self.plan(extant.as_ref()), opts) // pure
+        let current_state = self.query()?;
+        plan::reconcile(self.plan(current_state.as_ref()), opts)
     }
 
     fn query(&self) -> anyhow::Result<Option<AggrState>> {
-        if !exists(&self.name)? {
+        if !exists(&self.name) {
             return Ok(None);
         }
 
@@ -103,63 +103,52 @@ impl AggrEnsure {
         }
 
         cmd.arg(&self.name);
-
         Step::new(format!("{}: creating", self.name), cmd)
     }
 
     fn plan_align(&self, current: &AggrProps) -> Plan {
-        let mut change_str = format!("{}: modify", self.name);
+        let mut drift = Drift::default();
+        drift.check("policy", "-P", &current.policy, &self.props.policy);
+        drift.check("lacp_mode", "-L", &current.lacp_mode, &self.props.lacp_mode);
+        drift.check(
+            "lacp_timer",
+            "-T",
+            &current.lacp_timer,
+            &self.props.lacp_timer,
+        );
+
+        if self.props.mac_address.is_some() {
+            drift.check_opt(
+                "mac_address",
+                "-u",
+                &current.mac_address,
+                &self.props.mac_address,
+            );
+        }
+
+        if drift.is_empty() {
+            return Plan::unchanged(format!("{}: no change", self.name));
+        }
+
         let mut cmd = Command::new(DLADM_BIN);
         cmd.arg("modify-aggr");
-
-        if current.policy != self.props.policy {
-            change_str.push_str(&format!(
-                " policy: {} -> {}",
-                current.policy, self.props.policy
-            ));
-            cmd.args(["-P", &self.props.policy]);
-        }
-
-        if current.lacp_mode != self.props.lacp_mode {
-            change_str.push_str(&format!(
-                " lacp_mode: {} -> {}",
-                current.lacp_mode, self.props.lacp_mode
-            ));
-            cmd.args(["-L", &self.props.lacp_mode]);
-        }
-
-        if current.lacp_timer != self.props.lacp_timer {
-            change_str.push_str(&format!(
-                " lacp_timer: {} -> {}",
-                current.lacp_timer, self.props.lacp_timer
-            ));
-            cmd.args(["-L", &self.props.lacp_timer]);
-        }
-
-        if current.mac_address != self.props.mac_address
-            && let Some(mac_address) = self.props.mac_address
-        {
-            change_str.push_str(&format!(
-                " mac_address: {} -> {}",
-                current.mac_address.unwrap(), // safe
-                mac_address
-            ));
-            cmd.args(["-u", &mac_address.to_string()]);
-        }
-
+        cmd.args(drift.args());
         cmd.arg(&self.name);
 
         Plan::change(
             format!("{}: modify", self.name),
-            vec![Step::new(change_str, cmd)],
+            vec![Step::new(
+                format!("{}: modifying ({})", self.name, drift.summary()),
+                cmd,
+            )],
         )
     }
 }
 
 impl AggrRemove {
     pub fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
-        let plan = self.plan(exists(&self.name)?);
-        execute(plan, opts)
+        let plan = self.plan(exists(&self.name));
+        plan::reconcile(plan, opts)
     }
 
     fn plan(&self, exists: bool) -> Plan {
@@ -175,7 +164,7 @@ impl AggrRemove {
 }
 
 /// Does the given aggr exist?
-fn exists(name: &LinkName) -> anyhow::Result<bool> {
+fn exists(name: &LinkName) -> bool {
     cmd_success!(DLADM_BIN, "show-aggr", "-po", "link", name.to_string())
 }
 
@@ -188,7 +177,6 @@ fn plan_remove(name: &LinkName) -> Step {
 
 fn extended_info() -> anyhow::Result<String> {
     cmd_output!(DLADM_BIN, "show-aggr", "-xpo", "link,port,address")
-        .context("cannot get aggr link info")
 }
 
 fn links(raw_link_info: &str) -> BTreeSet<LinkName> {
@@ -270,7 +258,7 @@ fn aggr_props(
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::executor::{Canned, DoerTest, DoerTestInput, assert_actions};
+    use crate::util::spec_helper::{Canned, DoerTest, DoerTestInput, assert_actions};
     use indoc::indoc;
     use os_types::MacAddress;
 
@@ -375,7 +363,7 @@ mod test {
                     "aggr0:L2,L3:auto:off:long",
                 ),
             ],
-            logged: &["aggr0: modify mac_address: 02:08:20:5a:5d:b0 -> 02:08:20:30:a8:55"],
+            logged: &["aggr0: modifying (mac_address: 02:08:20:5a:5d:b0 -> 02:08:20:30:a8:55)"],
             cmds_run: &["/usr/sbin/dladm modify-aggr -u 02:08:20:30:a8:55 aggr0"],
             change_made: true,
             noop: false,
@@ -397,7 +385,7 @@ mod test {
                     "aggr0:L4:auto:active:long",
                 ),
             ],
-            logged: &["aggr0: modify policy: L4 -> L2,L3 lacp_mode: active -> off"],
+            logged: &["modifying (policy: L4 -> L2,L3, lacp_mode: active -> off)"],
             cmds_run: &["/usr/sbin/dladm modify-aggr -P L2,L3 -L off aggr0"],
             change_made: true,
             noop: false,

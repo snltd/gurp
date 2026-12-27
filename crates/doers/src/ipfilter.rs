@@ -1,4 +1,3 @@
-use crate::types::ApplyResult;
 use anyhow::{Context, bail};
 use camino::Utf8PathBuf;
 use common::constants::{
@@ -6,6 +5,7 @@ use common::constants::{
     ONE_RESOURCE_ONE_CHANGE,
 };
 use common::info;
+use common::types::ApplyResult;
 use common::types::{ApplyOpts, ApplySummary, ChangedIds};
 use os_types::GurpId;
 use serde::Deserialize;

@@ -1,5 +1,4 @@
-use crate::executor::execute;
-use crate::types::{Plan, Step};
+use crate::util::{Plan, Step, plan};
 use anyhow::Context;
 use common::constants::DLADM_BIN;
 use common::types::{ApplyOpts, ApplySummary};
@@ -25,8 +24,7 @@ pub struct EtherstubRemove {
 
 impl EtherstubEnsure {
     pub fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
-        let plan = self.plan(exists(&self.name)?);
-        execute(plan, opts)
+        plan::reconcile(self.plan(exists(&self.name)?), opts)
     }
 
     fn plan(&self, exists: bool) -> Plan {
@@ -47,7 +45,7 @@ impl EtherstubEnsure {
 impl EtherstubRemove {
     pub fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
         let plan = self.plan(exists(&self.name)?);
-        execute(plan, opts)
+        plan::reconcile(plan, opts)
     }
 
     fn plan(&self, exists: bool) -> Plan {
@@ -76,7 +74,7 @@ fn exists(name: &LinkName) -> anyhow::Result<bool> {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::executor::{Canned, DoerTest, DoerTestInput, assert_actions};
+    use crate::util::spec_helper::{Canned, DoerTest, DoerTestInput, assert_actions};
 
     const LIST_ETHERSTUBS: &str = "/usr/sbin/dladm show-etherstub -p -o link";
 

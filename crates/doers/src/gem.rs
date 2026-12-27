@@ -1,10 +1,10 @@
-use crate::types::ApplyResult;
 use anyhow::{Context, ensure};
 use camino::Utf8PathBuf;
 use common::cmd;
 use common::constants::{
     GEM_BIN, GEM_BIN_DIR, NO_RESOURCES_TO_CHANGE, ONE_RESOURCE_NO_CHANGE, ONE_RESOURCE_ONE_CHANGE,
 };
+use common::types::ApplyResult;
 use common::types::{ApplyOpts, ApplySummary, ChangedIds};
 use os_types::GurpId;
 use serde::Deserialize;

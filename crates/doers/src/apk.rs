@@ -1,7 +1,6 @@
-use crate::types::ApplyResult;
 use common::cmd;
 use common::constants::{APK_BIN, NO_RESOURCES_TO_CHANGE};
-use common::types::{ApplyOpts, ApplySummary, ChangedIds};
+use common::types::{ApplyOpts, ApplyResult, ApplySummary, ChangedIds};
 use os_types::GurpId;
 use regex::Regex;
 use serde::Deserialize;
