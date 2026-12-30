@@ -61,8 +61,8 @@ pub struct CronRemove {
 
 impl CronEnsure {
     pub fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
-        let current_state = query(&self.name)?;
-        plan::reconcile(self.plan(&current_state), opts)
+        let current_crontab = query(&self.user)?;
+        plan::reconcile(self.plan(&current_crontab), opts)
     }
 
     fn plan(&self, current_crontab: &str) -> Plan {
@@ -80,43 +80,17 @@ impl CronEnsure {
 
         common_plan(
             current_crontab,
-            reconcile_crontab_ensure(current_crontab, &marker(&self.id), &entry),
+            &reconcile_crontab_ensure(current_crontab, &marker(&self.id), &entry),
             &self.user,
             &self.name,
         )
     }
 }
 
-fn marker(id: &GurpId) -> String {
-    format!("{TAG_LINE} {}", id)
-}
-
-fn common_plan(current_crontab: &str, new_crontab: String, user: &str, name: &str) -> Plan {
-    if new_crontab == current_crontab {
-        Plan::unchanged(format!("{} {}: correct", user, name))
-    } else {
-        Plan::change(
-            format!("{} {}: modifying", user, name),
-            vec![Step::new(
-                format!("{}: updating crontab", user),
-                Action::RunWithStdin {
-                    cmd: cmd_with_stdin!(CRONTAB_BIN, "-u", &user),
-                    to_stdin: new_crontab.clone().into(),
-                },
-                Some(Detail {
-                    description: Some(format!("{} crontab", user)),
-                    original: Some(current_crontab.to_owned()),
-                    config: new_crontab.to_owned(),
-                }),
-            )],
-        )
-    }
-}
-
 impl CronRemove {
     pub fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
-        let current_state = query(&self.name)?;
-        plan::reconcile(self.plan(&current_state), opts)
+        let current_crontab = query(&self.user)?;
+        plan::reconcile(self.plan(&current_crontab), opts)
     }
 
     fn plan(&self, current_crontab: &str) -> Plan {
@@ -132,7 +106,12 @@ impl CronRemove {
                 )],
             )
         } else {
-            common_plan(current_crontab, new_crontab, &self.user, &self.name)
+            common_plan(
+                current_crontab,
+                &reconcile_crontab_remove(&new_crontab, &marker(&self.id)),
+                &self.user,
+                &self.name,
+            )
         }
     }
 }
@@ -162,16 +141,47 @@ fn query(username: &str) -> anyhow::Result<String> {
     }
 }
 
+fn marker(id: &GurpId) -> String {
+    format!("{TAG_LINE} {}", id)
+}
+
+fn common_plan(current_crontab: &str, new_crontab: &str, user: &str, name: &str) -> Plan {
+    if new_crontab == current_crontab {
+        Plan::unchanged(format!("{} {}: correct", user, name))
+    } else {
+        Plan::change(
+            format!("{} {}: modifying", user, name),
+            vec![Step::new(
+                format!("{}: updating crontab", user),
+                Action::RunWithStdin {
+                    cmd: cmd_with_stdin!(CRONTAB_BIN, "-u", &user),
+                    to_stdin: format!("{}\n", new_crontab).into(),
+                },
+                Some(Detail {
+                    description: Some(format!("{} crontab", user)),
+                    original: Some(current_crontab.to_owned()),
+                    config: new_crontab.to_owned(),
+                }),
+            )],
+        )
+    }
+}
+
 fn reconcile_crontab_ensure(raw: &str, marker: &str, entry: &str) -> Crontab {
     match marker_line(raw, marker) {
-        None => format!("{raw}{marker}\n{entry}\n"),
+        None => {
+            if raw.is_empty() {
+                format!("{marker}\n{entry}")
+            } else {
+                format!("{}\n{marker}\n{entry}", raw.trim())
+            }
+        }
         Some(n) => {
             let mut lines: Vec<_> = raw.lines().collect();
             let current = lines[n];
             if current != entry {
                 lines[n + 1] = entry;
             }
-            lines.push("");
             lines.join("\n")
         }
     }
@@ -185,8 +195,7 @@ fn reconcile_crontab_remove(raw: &str, marker: &str) -> Crontab {
             .enumerate()
             .filter_map(|(i, l)| if i < n || i > n + 1 { Some(l) } else { None })
             .collect::<Vec<_>>()
-            .join("\n")
-            .to_owned(),
+            .join("\n"),
     }
 }
 
@@ -212,6 +221,196 @@ mod test {
     const QUERY_EXISTS: &str = "/bin/crontab -u lp -l";
 
     #[test]
+    fn ensure_when_crontab_does_not_exist() {
+        DoerTest::example("cron/ensure-print-job.janet")
+            .query_fails_with(QUERY_EXISTS, "crontab: can't open your crontab file")
+            .runs_with_stdin(
+                "/bin/crontab -u lp",
+                indoc! { r#"
+                    # gurp managed ID /NO-ROLE/cron/print-job
+                    6 4 * * 5 /bin/print-thing arg1 arg2 arg3
+                    "#
+                },
+            )
+            .runs("/bin/crontab -u lp")
+            .logs("lp example: modifying")
+            .logs("lp: updating crontab")
+            .assert::<CronEnsure>();
+    }
+
+    #[test]
+    fn ensure_when_crontab_is_not_empty_but_job_does_not_exist() {
+        DoerTest::example("cron/ensure-print-job.janet")
+            .query(
+                QUERY_EXISTS,
+                indoc! { r#"
+                    1 2 3 4 5 /some/job
+                    * * * * * /five/star/cron/job/will-run-again
+                "#
+                },
+            )
+            .runs_with_stdin(
+                "/bin/crontab -u lp",
+                indoc! { r#"
+                    1 2 3 4 5 /some/job
+                    * * * * * /five/star/cron/job/will-run-again
+                    # gurp managed ID /NO-ROLE/cron/print-job
+                    6 4 * * 5 /bin/print-thing arg1 arg2 arg3
+                "#
+                },
+            )
+            .runs("/bin/crontab -u lp")
+            .logs("lp example: modifying")
+            .logs("lp: updating crontab")
+            .assert::<CronEnsure>();
+    }
+
+    #[test]
+    fn ensure_when_job_exists_but_is_incorrect() {
+        DoerTest::example("cron/ensure-print-job.janet")
+            .query(
+                QUERY_EXISTS,
+                indoc! { r#"
+                    1 2 3 4 5 /some/job
+                    * * * * * /five/star/cron/job/will-run-again
+                    # gurp managed ID /NO-ROLE/cron/print-job
+                    1 2 3 4 5 /bin/print-thing arg1 arg2 arg3
+                "#
+                },
+            )
+            .runs_with_stdin(
+                "/bin/crontab -u lp",
+                indoc! { r#"
+                    1 2 3 4 5 /some/job
+                    * * * * * /five/star/cron/job/will-run-again
+                    # gurp managed ID /NO-ROLE/cron/print-job
+                    6 4 * * 5 /bin/print-thing arg1 arg2 arg3
+                "#
+                },
+            )
+            .runs("/bin/crontab -u lp")
+            .logs("lp example: modifying")
+            .logs("lp: updating crontab")
+            .assert::<CronEnsure>();
+    }
+
+    #[test]
+    fn ensure_when_job_exists_but_is_incorrect_noop() {
+        DoerTest::example("cron/ensure-print-job.janet")
+            .query(
+                QUERY_EXISTS,
+                indoc! { r#"
+                    1 2 3 4 5 /some/job
+                    * * * * * /five/star/cron/job/will-run-again
+                    # gurp managed ID /NO-ROLE/cron/print-job
+                    1 2 3 4 5 /bin/print-thing arg1 arg2 arg3
+                "#
+                },
+            )
+            .noop()
+            .logs("lp example: modifying")
+            .logs("lp: updating crontab [noop]")
+            .assert::<CronEnsure>();
+    }
+
+    #[test]
+    fn ensure_when_job_exists_and_is_correct() {
+        DoerTest::example("cron/ensure-print-job.janet")
+            .query(
+                QUERY_EXISTS,
+                indoc! { r#"
+                    1 2 3 4 5 /some/job
+                    # gurp managed ID /NO-ROLE/cron/print-job
+                    6 4 * * 5 /bin/print-thing arg1 arg2 arg3
+                    * * * * * /five/star/cron/job/will-run-again
+                "#
+                },
+            )
+            .logs("lp example: correct")
+            .no_change()
+            .assert::<CronEnsure>();
+    }
+
+    // --- remove tests
+
+    #[test]
+    fn remove_when_job_exists_and_is_the_only_job() {
+        DoerTest::example("cron/remove-print-job.janet")
+            .query(
+                QUERY_EXISTS,
+                indoc! { r#"
+                    # gurp managed ID /NO-ROLE/cron/print-job
+                    6 4 * * 5 /bin/print-thing arg1 arg2 arg3
+                "#
+                },
+            )
+            .runs("/bin/crontab -u lp -r")
+            .logs("lp print-job: remove")
+            .logs("lp: no jobs left, removing crontab")
+            .assert::<CronRemove>();
+    }
+
+    #[test]
+    fn remove_when_job_exists_but_there_are_others() {
+        DoerTest::example("cron/remove-print-job.janet")
+            .query(
+                QUERY_EXISTS,
+                indoc! { r#"
+                    1 2 3 4 5 /some/job
+                    # gurp managed ID /NO-ROLE/cron/print-job
+                    6 4 * * 5 /bin/print-thing arg1 arg2 arg3
+                    * * * * * /five/star/cron/job/will-run-again
+                "#
+                },
+            )
+            .runs_with_stdin(
+                "/bin/crontab -u lp",
+                indoc! { r#"
+                    1 2 3 4 5 /some/job
+                    * * * * * /five/star/cron/job/will-run-again
+                "#
+                },
+            )
+            .runs("/bin/crontab -u lp")
+            .logs("lp print-job: modifying")
+            .logs("lp: updating crontab")
+            .assert::<CronRemove>();
+    }
+
+    #[test]
+    fn remove_when_job_exists_noop() {
+        DoerTest::example("cron/remove-print-job.janet")
+            .query(
+                QUERY_EXISTS,
+                indoc! { r#"
+                    1 2 3 4 5 /some/job
+                    # gurp managed ID /NO-ROLE/cron/print-job
+                    6 4 * * 5 /bin/print-thing arg1 arg2 arg3
+                    * * * * * /five/star/cron/job/will-run-again
+                "#
+                },
+            )
+            .noop()
+            .logs("lp print-job: modifying")
+            .logs("lp: updating crontab [noop]")
+            .assert::<CronRemove>();
+    }
+
+    // --- failures
+
+    #[test]
+    fn query_failure_still_errors_in_noop() {
+        // queries always run, so noop can't hide a broken query
+        DoerTest::example("cron/ensure-print-job.janet")
+            .query_fails_with(QUERY_EXISTS, "crontab: permission denied")
+            .noop()
+            .errors_with("permission denied")
+            .assert::<CronEnsure>();
+    }
+
+    // --- unit tests
+
+    #[test]
     fn query_returns_crontab_text() {
         let fake = Rc::new(FakeRunner::new().on(QUERY_EXISTS, "0 1 * * * /bin/true\n"));
         let out = with_runner(fake, || query("lp")).unwrap();
@@ -233,87 +432,22 @@ mod test {
         assert!(err.to_string().contains("permission denied"));
     }
 
-    #[test]
-    fn ensure_when_crontab_is_empty() {
-        DoerTest::example("cron/ensure-print-cron-job.janet")
-            .query(QUERY_EXISTS, "")
-            .logs("example: must create")
-            .runs_with_stdin(
-                "/bin/crontab -u lp",
-                "# gurp managed ID /NONE/cron/print-cron-job\n6 4 * 5 /bin/thing arg1 arg2 arg3",
-            )
-            .assert::<CronEnsure>();
-    }
-
-    // #[test]
-    // fn test_deserialize_ensure_root_cron_job() {
-    //     assert_eq!(
-    //         CronEnsure {
-    //             id: GurpId::new("/NO-ROLE/cron/root-cron-job").unwrap(),
-    //             name: "root-cron-job".to_owned(),
-    //             user: "root".to_owned(),
-    //             props: CronProps {
-    //                 minute: StrOrNumber::Number(6),
-    //                 hour: StrOrNumber::Str("*".to_owned()),
-    //                 day_of_month: StrOrNumber::Str("*".to_owned()),
-    //                 month_of_year: StrOrNumber::Str("*".to_owned()),
-    //                 day_of_week: StrOrNumber::Str("*".to_owned()),
-    //                 command: "/bin/thing arg1 arg2 arg3".to_owned(),
-    //             },
-    //         },
-    //         deserialized_example("cron/ensure-root-cron-job.janet")
-    //     );
-    // }
-
-    // #[test]
-    // fn test_deserialize_ensure_print_cron_job() {
-    //     assert_eq!(
-    //         CronEnsure {
-    //             id: GurpId::new("/NO-ROLE/cron/print-cron-job").unwrap(),
-    //             name: "lots-of-values".to_owned(),
-    //             user: "lp".to_owned(),
-    //             props: CronProps {
-    //                 minute: StrOrNumber::Number(6),
-    //                 hour: StrOrNumber::Number(4),
-    //                 day_of_month: StrOrNumber::Str("*".to_owned()),
-    //                 month_of_year: StrOrNumber::Str("*".to_owned()),
-    //                 day_of_week: StrOrNumber::Number(5),
-    //                 command: "/bin/thing arg1 arg2 arg3".to_owned(),
-    //             },
-    //         },
-    //         deserialized_example("cron/ensure-print-cron-job.janet")
-    //     );
-    // }
-
-    // #[test]
-    // fn test_deserialize_remove_cron_job() {
-    //     assert_eq!(
-    //         CronRemove {
-    //             id: GurpId::new("/NO-ROLE/cron/that-old-cron-job").unwrap(),
-    //             user: "root".to_owned(),
-    //             name: "that-old-cron-job".to_owned(),
-    //         },
-    //         deserialized_example("cron/remove-job.janet")
-    //     );
-    // }
+    // --- crontab manipulation unit tests
 
     #[test]
-    fn ensuring_correct_job_means_no_change() {
-        let original = indoc! {"
-                1 2 3 4 5 do_thing
-                # gurp managed ID /NO-ROLE/cron/test
-                4 1,12 * * 1-5 /bin/command >/var/log/file
-                2 2 3 4 5 do_other_thing
-                "};
-
-        assert_eq!(
-            original,
-            reconcile_crontab_ensure(
-                original,
-                &marker_str(),
-                "4 1,12 * * 1-5 /bin/command >/var/log/file"
+    fn remove_when_job_does_not_exist() {
+        DoerTest::example("cron/remove-print-job.janet")
+            .query(
+                QUERY_EXISTS,
+                indoc! { r#"
+                    1 2 3 4 5 /some/job
+                    * * * * * /five/star/cron/job/will-run-again
+                "#
+                },
             )
-        );
+            .logs("lp print-job: correct")
+            .no_change()
+            .assert::<CronRemove>();
     }
 
     #[test]
@@ -327,8 +461,7 @@ mod test {
                 1 2 3 4 5 do_thing
                 2 2 3 4 5 do_other_thing
                 # gurp managed ID /NO-ROLE/cron/test
-                4 1,12 * * 1-5 /bin/command >/var/log/file
-                "
+                4 1,12 * * 1-5 /bin/command >/var/log/file"
         };
 
         assert_eq!(
@@ -354,8 +487,7 @@ mod test {
                 1 2 3 4 5 do_thing
                 # gurp managed ID /NO-ROLE/cron/test
                 4 1,12 * * 1-5 /bin/command >/var/log/file
-                2 2 3 4 5 do_other_thing
-                "};
+                2 2 3 4 5 do_other_thing"};
 
         assert_eq!(
             expected,
@@ -372,14 +504,14 @@ mod test {
         let original = indoc! {"
                 1 2 3 4 5 do_thing
                 # gurp managed ID /NO-ROLE/cron/test
-                5 4 3 2 1 wrong_command
-                "};
+                5 4 3 2 1 wrong_command"
+        };
 
         let expected = indoc! {"
                 1 2 3 4 5 do_thing
                 # gurp managed ID /NO-ROLE/cron/test
-                4 1,12 * * 1-5 /bin/command >/var/log/file
-                "};
+                4 1,12 * * 1-5 /bin/command >/var/log/file"
+        };
 
         assert_eq!(
             expected,
