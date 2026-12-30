@@ -12,12 +12,12 @@ pub(crate) enum DoerTestInput<'a> {
 }
 
 pub(crate) enum Canned<'a> {
-    Out(&'a str, &'a str),       // command line, stdout
-    Fail(&'a str),               // command line, exits non-zero
-    WithStdin(&'a str, &'a str), // command line with stdin
+    Out(&'a str, &'a str), // command line, stdout
+    Fail(&'a str, &'a str), // command line, stderr
+                           // WithStdin(&'a str, &'a str), // command line with stdin
 }
 
-pub(crate) type CmdWithStdin<'a> = (&'a str, &'a str);
+// pub(crate) type CmdWithStdin<'a> = (&'a str, &'a str);
 
 pub(crate) struct DoerTest<'a> {
     config: DoerTestInput<'a>,
@@ -27,6 +27,7 @@ pub(crate) struct DoerTest<'a> {
     cmds_run_with_stdin: Vec<(&'a str, &'a str)>,
     noop: bool,
     no_change: bool,
+    expect_err: Option<&'a str>,
 }
 
 impl<'a> DoerTest<'a> {
@@ -48,6 +49,7 @@ impl<'a> DoerTest<'a> {
             logged: Vec::new(),
             cmds_run: Vec::new(),
             cmds_run_with_stdin: Vec::new(),
+            expect_err: None,
             noop: false,
             no_change: false,
         }
@@ -60,8 +62,13 @@ impl<'a> DoerTest<'a> {
     }
 
     /// A query that exits non-zero
-    pub(crate) fn query_fails(mut self, cmd: &'a str) -> Self {
-        self.query_cmds.push(Canned::Fail(cmd));
+    pub(crate) fn query_fails(self, cmd: &'a str) -> Self {
+        self.query_fails_with(cmd, "")
+    }
+
+    /// A query that exits non-zero, printing this on stderr
+    pub(crate) fn query_fails_with(mut self, cmd: &'a str, stderr: &'a str) -> Self {
+        self.query_cmds.push(Canned::Fail(cmd, stderr));
         self
     }
 
@@ -94,6 +101,12 @@ impl<'a> DoerTest<'a> {
         self
     }
 
+    /// The doer should fail, and the full error chain should contain this message
+    pub(crate) fn errors_with(mut self, want: &'a str) -> Self {
+        self.expect_err = Some(want);
+        self
+    }
+
     pub(crate) fn assert<T>(self)
     where
         T: Apply + serde::de::DeserializeOwned,
@@ -112,7 +125,7 @@ where
             .iter()
             .fold(FakeRunner::new(), |f, c| match c {
                 Canned::Out(cmd, out) => f.on(cmd, out),
-                Canned::Fail(cmd) => f.fail(cmd, ""),
+                Canned::Fail(cmd, stderr) => f.fail(cmd, stderr),
                 _ => todo!(),
             }),
     );
@@ -126,13 +139,25 @@ where
         }
     };
 
-    let summary = with_runner(fake.clone(), || {
+    let result = with_runner(fake.clone(), || {
         sut.apply(&ApplyOpts {
             noop: test.noop,
             ..Default::default()
         })
-    })
-    .unwrap_or_else(|e| panic!("apply failed: {e:?}"));
+    });
+
+    if let Some(want) = test.expect_err {
+        let err = result.expect_err("apply should have failed, but succeeded");
+        let chain = format!("{err:#}");
+        assert!(
+            chain.contains(want),
+            "error chain {chain:?} does not contain {want:?}"
+        );
+        assert_eq!(fake.ran(), test.cmds_run, "commands run before the failure");
+        return;
+    }
+
+    let summary = result.unwrap_or_else(|e| panic!("apply failed: {e:?}"));
 
     assert_eq!(fake.ran(), test.cmds_run);
 
