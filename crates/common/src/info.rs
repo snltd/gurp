@@ -24,8 +24,8 @@ pub fn dump_config(code: &str, description: Option<&str>, opts: &ApplyOutputOpts
 }
 
 pub fn dump_diff(
-    existing: &str,
-    desired: &str,
+    old: &str,
+    new: &str,
     description: Option<&str>,
     opts: &ApplyOutputOpts,
 ) -> String {
@@ -35,7 +35,7 @@ pub fn dump_diff(
         ret.push_str(&banner("BEGIN", &format!("{description} diff")));
     }
 
-    for diff in diff::lines(existing, desired) {
+    for diff in diff::lines(old, new) {
         match diff {
             diff::Result::Left(l) if opts.colour => ret.push_str(&format!("-{}\n", l.red())),
             diff::Result::Left(l) => ret.push_str(&format!("-{l}\n")),

@@ -1,0 +1,1 @@
+(etherstub/remove "stub0")

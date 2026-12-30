@@ -1,4 +1,4 @@
-use crate::util::{Drift, Plan, Step, plan};
+use crate::util::{Action, Drift, Plan, Step, plan};
 use anyhow::Context;
 use common::constants::DLADM_BIN;
 use common::types::{ApplyOpts, ApplySummary};
@@ -103,7 +103,7 @@ impl AggrEnsure {
         }
 
         cmd.arg(&self.name);
-        Step::new(format!("{}: creating", self.name), cmd)
+        Step::new(format!("{}: creating", self.name), Action::Run(cmd), None)
     }
 
     fn plan_align(&self, current: &AggrProps) -> Plan {
@@ -139,7 +139,8 @@ impl AggrEnsure {
             format!("{}: modify", self.name),
             vec![Step::new(
                 format!("{}: modifying ({})", self.name, drift.summary()),
-                cmd,
+                Action::Run(cmd),
+                None,
             )],
         )
     }
@@ -171,7 +172,8 @@ fn exists(name: &LinkName) -> bool {
 fn plan_remove(name: &LinkName) -> Step {
     Step::new(
         format!("{name}: removing"),
-        cmd!(DLADM_BIN, "delete-aggr", name),
+        Action::Run(cmd!(DLADM_BIN, "delete-aggr", name)),
+        None,
     )
 }
 
@@ -258,9 +260,14 @@ fn aggr_props(
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::util::spec_helper::{Canned, DoerTest, DoerTestInput, assert_actions};
+    use crate::util::spec_helper::DoerTest;
     use indoc::indoc;
     use os_types::MacAddress;
+
+    const QUERY_EXISTS: &str = "/usr/sbin/dladm show-aggr -po link aggr0";
+    const QUERY_PROPS: &str =
+        "/usr/sbin/dladm show-aggr -po link,policy,addrpolicy,lacpactivity,lacptimer";
+    const QUERY_LINKS: &str = "/usr/sbin/dladm show-aggr -xpo link,port,address";
 
     const CREATE_COMMAND: &str = "/usr/sbin/dladm create-aggr -P L2,L3 -L off -T long -u 02:08:20:30:a8:55 -l vioif1 -l vioif2 -l vioif3 aggr0";
 
@@ -273,165 +280,107 @@ mod test {
 
     #[test]
     fn ensure_when_aggr_does_not_exist() {
-        assert_actions::<AggrEnsure>(DoerTest {
-            config: DoerTestInput::Example("aggr/ensure-aggr0.janet"),
-            query_cmds: &[Canned::Fail("/usr/sbin/dladm show-aggr -po link aggr0")],
-            logged: &["aggr0: must create"],
-            cmds_run: &[CREATE_COMMAND],
-            change_made: true,
-            noop: false,
-        });
+        DoerTest::example("aggr/ensure-aggr0.janet")
+            .query_fails(QUERY_EXISTS)
+            .logs("aggr0: must create")
+            .runs(CREATE_COMMAND)
+            .assert::<AggrEnsure>();
     }
 
     #[test]
     fn ensure_when_aggr_does_not_exist_noop() {
-        assert_actions::<AggrEnsure>(DoerTest {
-            config: DoerTestInput::Example("aggr/ensure-aggr0.janet"),
-            query_cmds: &[Canned::Fail("/usr/sbin/dladm show-aggr -po link aggr0")],
-            logged: &["aggr0: must create"],
-            cmds_run: &[],
-            change_made: true,
-            noop: true,
-        });
+        DoerTest::example("aggr/ensure-aggr0.janet")
+            .query_fails(QUERY_EXISTS)
+            .logs("aggr0: must create")
+            .noop()
+            .assert::<AggrEnsure>();
     }
 
     #[test]
     fn ensure_when_aggr_exists_and_is_correct() {
-        assert_actions::<AggrEnsure>(DoerTest {
-            config: DoerTestInput::Example("aggr/ensure-aggr0.janet"),
-            query_cmds: &[
-                Canned::Out("/usr/sbin/dladm show-aggr -po link aggr0", "aggr0"),
-                Canned::Out(
-                    "/usr/sbin/dladm show-aggr -xpo link,port,address",
-                    EXTENDED_OUTPUT,
-                ),
-                Canned::Out(
-                    "/usr/sbin/dladm show-aggr -po link,policy,addrpolicy,lacpactivity,lacptimer",
-                    "aggr0:L2,L3:auto:off:long",
-                ),
-            ],
-            logged: &["aggr0: correct"],
-            cmds_run: &[],
-            change_made: false,
-            noop: false,
-        });
+        DoerTest::example("aggr/ensure-aggr0.janet")
+            .query(QUERY_EXISTS, "aggr0")
+            .query(QUERY_LINKS, EXTENDED_OUTPUT)
+            .query(QUERY_PROPS, "aggr0:L2,L3:auto:off:long")
+            .logs("aggr0: correct")
+            .no_change()
+            .assert::<AggrEnsure>();
     }
 
     #[test]
     fn ensure_when_aggr_exists_but_links_and_policy_are_incorrect() {
-        assert_actions::<AggrEnsure>(DoerTest {
-            config: DoerTestInput::Example("aggr/ensure-aggr0.janet"),
-            query_cmds: &[
-                Canned::Out("/usr/sbin/dladm show-aggr -po link aggr0", "aggr0"),
-                Canned::Out(
-                    "/usr/sbin/dladm show-aggr -xpo link,port,address",
-                    indoc! {
-                      r#"aggr0::2\:8\:20\:5a\:5d\:b0
-                            aggr0:vioif1:2\:8\:20\:5a\:5d\:b0
-                            aggr0:vioif2:2\:8\:20\:c\:58\:c2"#
-                    },
-                ),
-                Canned::Out(
-                    "/usr/sbin/dladm show-aggr -po link,policy,addrpolicy,lacpactivity,lacptimer",
-                    "aggr0:L4:auto:off:long",
-                ),
-            ],
-            logged: &["aggr0: must recreate [incorrect links]"],
-            cmds_run: &["/usr/sbin/dladm delete-aggr aggr0", CREATE_COMMAND],
-            change_made: true,
-            noop: false,
-        });
+        DoerTest::example("aggr/ensure-aggr0.janet")
+            .query(QUERY_EXISTS, "aggr0")
+            .query(
+                QUERY_LINKS,
+                indoc! {
+                  r#"aggr0::2\:8\:20\:30\:a8\:55
+                        aggr0:vioif1:2\:8\:20\:5a\:5d\:b0
+                        aggr0:vioif2:2\:8\:20\:c\:58\:c2"#
+                },
+            )
+            .query(QUERY_PROPS, "aggr0:L2,L3:auto:off:long")
+            .runs("/usr/sbin/dladm delete-aggr aggr0")
+            .runs( "/usr/sbin/dladm create-aggr -P L2,L3 -L off -T long -u 02:08:20:30:a8:55 -l vioif1 -l vioif2 -l vioif3 aggr0")                                   
+            .logs("aggr0: must recreate [incorrect links]")
+            .assert::<AggrEnsure>();
     }
 
     #[test]
     fn ensure_when_aggr_exists_but_mac_address_is_incorrect() {
-        assert_actions::<AggrEnsure>(DoerTest {
-            config: DoerTestInput::Example("aggr/ensure-aggr0.janet"),
-            query_cmds: &[
-                Canned::Out("/usr/sbin/dladm show-aggr -po link aggr0", "aggr0"),
-                Canned::Out(
-                    "/usr/sbin/dladm show-aggr -xpo link,port,address",
-                    indoc! {
-                      r#"aggr0::2\:8\:20\:5a\:5d\:b0
-                            aggr0:vioif1:2\:8\:20\:5a\:5d\:b0
-                            aggr0:vioif2:2\:8\:20\:c\:58\:c2
-                            aggr0:vioif3:2\:8\:20\:64\:e7\:5a"#
-                    },
-                ),
-                Canned::Out(
-                    "/usr/sbin/dladm show-aggr -po link,policy,addrpolicy,lacpactivity,lacptimer",
-                    "aggr0:L2,L3:auto:off:long",
-                ),
-            ],
-            logged: &["aggr0: modifying (mac_address: 02:08:20:5a:5d:b0 -> 02:08:20:30:a8:55)"],
-            cmds_run: &["/usr/sbin/dladm modify-aggr -u 02:08:20:30:a8:55 aggr0"],
-            change_made: true,
-            noop: false,
-        });
+        DoerTest::example("aggr/ensure-aggr0.janet")
+            .query(QUERY_EXISTS, "aggr0")
+            .query(
+                QUERY_LINKS,
+                indoc! {
+                  r#"aggr0::2\:8\:20\:5a\:5d\:b0
+                        aggr0:vioif1:2\:8\:20\:5a\:5d\:b0
+                        aggr0:vioif2:2\:8\:20\:c\:58\:c2
+                        aggr0:vioif3:2\:8\:20\:64\:e7\:5a"#
+                },
+            )
+            .query(QUERY_PROPS, "aggr0:L2,L3:auto:off:long")
+            .runs("/usr/sbin/dladm modify-aggr -u 02:08:20:30:a8:55 aggr0")
+            .logs("aggr0: modifying (mac_address: 02:08:20:5a:5d:b0 -> 02:08:20:30:a8:55)")
+            .assert::<AggrEnsure>();
     }
 
     #[test]
     fn ensure_when_aggr_exists_but_lacp_mode_and_policy_are_incorrect() {
-        assert_actions::<AggrEnsure>(DoerTest {
-            config: DoerTestInput::Example("aggr/ensure-aggr0.janet"),
-            query_cmds: &[
-                Canned::Out("/usr/sbin/dladm show-aggr -po link aggr0", "aggr0"),
-                Canned::Out(
-                    "/usr/sbin/dladm show-aggr -xpo link,port,address",
-                    EXTENDED_OUTPUT,
-                ),
-                Canned::Out(
-                    "/usr/sbin/dladm show-aggr -po link,policy,addrpolicy,lacpactivity,lacptimer",
-                    "aggr0:L4:auto:active:long",
-                ),
-            ],
-            logged: &["modifying (policy: L4 -> L2,L3, lacp_mode: active -> off)"],
-            cmds_run: &["/usr/sbin/dladm modify-aggr -P L2,L3 -L off aggr0"],
-            change_made: true,
-            noop: false,
-        });
+        DoerTest::example("aggr/ensure-aggr0.janet")
+            .query(QUERY_EXISTS, "aggr0")
+            .query(QUERY_LINKS, EXTENDED_OUTPUT)
+            .query(QUERY_PROPS, "aggr0:L4:auto:active:long")
+            .runs("/usr/sbin/dladm modify-aggr -P L2,L3 -L off aggr0")
+            .logs("modifying (policy: L4 -> L2,L3, lacp_mode: active -> off)")
+            .assert::<AggrEnsure>();
     }
 
     #[test]
     fn remove_when_aggr_does_not_exist() {
-        assert_actions::<AggrRemove>(DoerTest {
-            config: DoerTestInput::Example("aggr/remove-aggr1.janet"),
-            query_cmds: &[Canned::Fail("/usr/sbin/dladm show-aggr -po link aggr1")],
-            logged: &["aggr1: does not exist"],
-            cmds_run: &[],
-            change_made: false,
-            noop: false,
-        });
+        DoerTest::example("aggr/remove-aggr0.janet")
+            .query_fails(QUERY_EXISTS)
+            .logs("aggr0: does not exist")
+            .no_change()
+            .assert::<AggrRemove>();
     }
 
     #[test]
     fn remove_when_aggr_exists() {
-        assert_actions::<AggrRemove>(DoerTest {
-            config: DoerTestInput::Example("aggr/remove-aggr1.janet"),
-            query_cmds: &[Canned::Out(
-                "/usr/sbin/dladm show-aggr -po link aggr1",
-                "aggr1",
-            )],
-            logged: &["aggr1: removing"],
-            cmds_run: &["/usr/sbin/dladm delete-aggr aggr1"],
-            change_made: true,
-            noop: false,
-        });
+        DoerTest::example("aggr/remove-aggr0.janet")
+            .query(QUERY_EXISTS, "aggr0")
+            .runs("/usr/sbin/dladm delete-aggr aggr0")
+            .logs("aggr0: removing")
+            .assert::<AggrRemove>();
     }
 
     #[test]
     fn remove_when_aggr_exists_noop() {
-        assert_actions::<AggrRemove>(DoerTest {
-            config: DoerTestInput::Example("aggr/remove-aggr1.janet"),
-            query_cmds: &[Canned::Out(
-                "/usr/sbin/dladm show-aggr -po link aggr1",
-                "aggr1",
-            )],
-            logged: &["aggr1: removing [noop]"],
-            cmds_run: &[],
-            change_made: true,
-            noop: true,
-        });
+        DoerTest::example("aggr/remove-aggr0.janet")
+            .query(QUERY_EXISTS, "aggr0")
+            .logs("aggr0: removing [noop]")
+            .noop()
+            .assert::<AggrRemove>();
     }
 
     #[test]

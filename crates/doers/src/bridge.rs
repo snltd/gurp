@@ -1,4 +1,4 @@
-use crate::util::{Drift, Plan, Step, plan};
+use crate::util::{Action, Drift, Plan, Step, plan};
 use anyhow::{Context, ensure};
 use common::constants::DLADM_BIN;
 use common::types::{ApplyOpts, ApplySummary};
@@ -89,7 +89,7 @@ impl BridgeEnsure {
         }
 
         cmd.arg(&self.name);
-        Step::new(format!("{}: creating", self.name), cmd)
+        Step::new(format!("{}: creating", self.name), Action::Run(cmd), None)
     }
 
     fn step_align_props(&self, current_props: &BridgeProps) -> Vec<Step> {
@@ -115,7 +115,8 @@ impl BridgeEnsure {
 
         vec![Step::new(
             format!("{}: modifying ({})", self.name, drift.summary()),
-            cmd,
+            Action::Run(cmd),
+            None,
         )]
     }
 
@@ -156,7 +157,8 @@ impl BridgeEnsure {
                 self.name,
                 display::join_display(delta, ", ")
             ),
-            cmd,
+            Action::Run(cmd),
+            None,
         )
     }
 }
@@ -205,13 +207,18 @@ impl BridgeRemove {
         }
 
         cmd.arg(&self.name);
-        Step::new(format!("{}: detaching links", self.name), cmd)
+        Step::new(
+            format!("{}: detaching links", self.name),
+            Action::Run(cmd),
+            None,
+        )
     }
 
     fn remove_bridge_step(&self) -> Step {
         Step::new(
             format!("{}: deleting", self.name),
-            cmd!(DLADM_BIN, "delete-bridge", &self.name.to_string()),
+            Action::Run(cmd!(DLADM_BIN, "delete-bridge", &self.name.to_string())),
+            None,
         )
     }
 }
@@ -279,196 +286,115 @@ fn links(raw_link_info: &str) -> BTreeSet<LinkName> {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::util::spec_helper::{Canned, DoerTest, DoerTestInput, assert_actions};
+    use crate::util::spec_helper::DoerTest;
 
-    const BRIDGE_EXISTS: &str = "/usr/sbin/dladm show-bridge -po bridge example";
+    const QUERY_EXISTS: &str = "/usr/sbin/dladm show-bridge -po bridge example";
+    const QUERY_PROPS: &str = "/usr/sbin/dladm show-bridge -po protect,priority,bhellotime,bfwddelay,forceproto,bmaxage example";
+    const QUERY_LINKS: &str = "/usr/sbin/dladm show-bridge -lpo link example";
 
     #[test]
     fn ensure_when_basic_bridge_does_not_exist() {
-        assert_actions::<BridgeEnsure>(DoerTest {
-            config: DoerTestInput::Example("bridge/ensure-basic-bridge.janet"),
-            query_cmds: &[Canned::Fail(BRIDGE_EXISTS)],
-            logged: &["example: must create"],
-            cmds_run: &[
-                "/usr/sbin/dladm create-bridge -P stp -p 32768 -m 20 -h 2 -d 15 -f 3 example",
-            ],
-            change_made: true,
-            noop: false,
-        });
+        DoerTest::example("bridge/ensure-basic-bridge.janet")
+            .query_fails(QUERY_EXISTS)
+            .runs("/usr/sbin/dladm create-bridge -P stp -p 32768 -m 20 -h 2 -d 15 -f 3 example")
+            .logs("example: must create")
+            .assert::<BridgeEnsure>();
     }
 
     #[test]
     fn ensure_when_bridge_with_links_and_props_does_not_exist() {
-        assert_actions::<BridgeEnsure>(DoerTest {
-            config: DoerTestInput::Example("bridge/ensure-bridge-with-links-and-props.janet"),
-            query_cmds: &[Canned::Fail(BRIDGE_EXISTS)],
-            logged: &["example: must create"],
-            cmds_run: &[
-                "/usr/sbin/dladm create-bridge -P stp -p 4096 -m 27 -h 2 -d 15 -f 3 -l stub1 -l stub2 example",
-            ],
-            change_made: true,
-            noop: false,
-        });
+        DoerTest::example("bridge/ensure-bridge-with-links-and-props.janet")
+            .query_fails(QUERY_EXISTS)
+    .runs(
+                "/usr/sbin/dladm create-bridge -P stp -p 4096 -m 27 -h 2 -d 15 -f 3 -l stub1 -l stub2 example")
+            .logs("example: must create")
+            .assert::<BridgeEnsure>();
     }
 
     #[test]
     fn ensure_when_bridge_with_links_and_props_exists_and_is_correct() {
-        assert_actions::<BridgeEnsure>(DoerTest {
-            config: DoerTestInput::Example("bridge/ensure-bridge-with-links-and-props.janet"),
-            query_cmds: &[
-                Canned::Out(BRIDGE_EXISTS, "example"),
-                Canned::Out(
-                    "/usr/sbin/dladm show-bridge -po protect,priority,bhellotime,bfwddelay,forceproto,bmaxage example",
-                    "stp:4096:2:15:3:27",
-                ),
-                Canned::Out(
-                    "/usr/sbin/dladm show-bridge -lpo link example",
-                    "stub1\nstub2",
-                ),
-            ],
-            logged: &["example: correct"],
-            cmds_run: &[],
-            change_made: false,
-            noop: false,
-        });
+        DoerTest::example("bridge/ensure-bridge-with-links-and-props.janet")
+            .query(QUERY_EXISTS, "example")
+            .query(QUERY_PROPS, "stp:4096:2:15:3:27")
+            .query(QUERY_LINKS, "stub1\nstub2")
+            .logs("example: correct")
+            .no_change()
+            .assert::<BridgeEnsure>();
     }
 
     #[test]
     fn ensure_when_bridge_with_links_and_props_exists_but_props_are_wrong() {
-        assert_actions::<BridgeEnsure>(DoerTest {
-            config: DoerTestInput::Example("bridge/ensure-bridge-with-links-and-props.janet"),
-            query_cmds: &[
-                Canned::Out(BRIDGE_EXISTS, "example"),
-                Canned::Out(
-                    "/usr/sbin/dladm show-bridge -po protect,priority,bhellotime,bfwddelay,forceproto,bmaxage example",
-                    "stp:8192:2:25:6:27",
-                ),
-                Canned::Out(
-                    "/usr/sbin/dladm show-bridge -lpo link example",
-                    "stub1\nstub2",
-                ),
-            ],
-            logged: &[
-                "example: modify",
-                "example: modifying (priority: 8192 -> 4096, forward_delay: 25 -> 15, force_protocol: 6 -> 3)",
-            ],
-            cmds_run: &["/usr/sbin/dladm modify-bridge -p 4096 -d 15 -f 3 example"],
-            change_made: true,
-            noop: false,
-        });
+        DoerTest::example("bridge/ensure-bridge-with-links-and-props.janet")
+            .query(QUERY_EXISTS, "example")
+            .query(QUERY_PROPS, "stp:8192:2:25:6:27")
+            .query(QUERY_LINKS, "stub1\nstub2")
+            .logs("example: modify")
+            .logs("example: modifying (priority: 8192 -> 4096, forward_delay: 25 -> 15, force_protocol: 6 -> 3)")
+            .runs("/usr/sbin/dladm modify-bridge -p 4096 -d 15 -f 3 example")
+            .assert::<BridgeEnsure>();
     }
 
     #[test]
     fn ensure_when_bridge_with_links_and_props_exists_but_links_and_priority_are_wrong() {
-        assert_actions::<BridgeEnsure>(DoerTest {
-            config: DoerTestInput::Example("bridge/ensure-bridge-with-links-and-props.janet"),
-            query_cmds: &[
-                Canned::Out(
-                    BRIDGE_EXISTS,
-                    r#"example:stp:4096/0\:0\:0\:0\:0\:0:4096:4096/0\:0\:0\:0\:0\:0"#,
-                ),
-                Canned::Out(
-                    "/usr/sbin/dladm show-bridge -po protect,priority,bhellotime,bfwddelay,forceproto,bmaxage example",
-                    "stp:1024:2:15:3:27",
-                ),
-                Canned::Out(
-                    "/usr/sbin/dladm show-bridge -lpo link example",
-                    "stub1\nstub3",
-                ),
-            ],
-            logged: &[
-                "example: modify",
-                "example: modifying (priority: 1024 -> 4096)",
-                "example: add bridge links (stub2)",
-                "example: remove bridge links (stub3)",
-            ],
-            cmds_run: &[
-                "/usr/sbin/dladm modify-bridge -p 4096 example",
-                "/usr/sbin/dladm add-bridge -l stub2 example",
-                "/usr/sbin/dladm remove-bridge -l stub3 example",
-            ],
-            change_made: true,
-            noop: false,
-        });
+        DoerTest::example("bridge/ensure-bridge-with-links-and-props.janet")
+            .query(QUERY_EXISTS, "example")
+            .query(QUERY_PROPS, "stp:1024:2:15:3:27")
+            .query(QUERY_LINKS, "stub1\nstub3")
+            .logs("example: modify")
+            .logs("example: modifying (priority: 1024 -> 4096)")
+            .logs("example: add bridge links (stub2)")
+            .logs("example: remove bridge links (stub3)")
+            .runs("/usr/sbin/dladm modify-bridge -p 4096 example")
+            .runs("/usr/sbin/dladm add-bridge -l stub2 example")
+            .runs("/usr/sbin/dladm remove-bridge -l stub3 example")
+            .assert::<BridgeEnsure>();
     }
 
     #[test]
     fn remove_when_bridge_does_not_exist() {
-        assert_actions::<BridgeRemove>(DoerTest {
-            config: DoerTestInput::Example("bridge/remove-bridge.janet"),
-            query_cmds: &[Canned::Fail(BRIDGE_EXISTS)],
-            logged: &["example: does not exist"],
-            cmds_run: &[],
-            change_made: false,
-            noop: false,
-        });
+        DoerTest::example("bridge/remove-bridge.janet")
+            .query_fails(QUERY_EXISTS)
+            .logs("example: does not exist")
+            .no_change()
+            .assert::<BridgeRemove>();
     }
 
     #[test]
     fn remove_when_bridge_exists_and_has_no_links() {
-        assert_actions::<BridgeRemove>(DoerTest {
-            config: DoerTestInput::Example("bridge/remove-bridge.janet"),
-            query_cmds: &[
-                Canned::Out(BRIDGE_EXISTS, "example"),
-                Canned::Out(
-                    "/usr/sbin/dladm show-bridge -po protect,priority,bhellotime,bfwddelay,forceproto,bmaxage example",
-                    "stp:4096:2:15:3:27",
-                ),
-                Canned::Out("/usr/sbin/dladm show-bridge -lpo link example", ""),
-            ],
-            logged: &["example: remove", "example: deleting"],
-            cmds_run: &["/usr/sbin/dladm delete-bridge example"],
-            change_made: true,
-            noop: false,
-        });
+        DoerTest::example("bridge/remove-bridge.janet")
+            .query(QUERY_EXISTS, "example")
+            .query(QUERY_LINKS, "")
+            .query(QUERY_PROPS, "stp:4096:2:15:3:27")
+            .logs("example: remove")
+            .logs("example: deleting")
+            .runs("/usr/sbin/dladm delete-bridge example")
+            .assert::<BridgeRemove>();
     }
 
     #[test]
     fn remove_when_bridge_exists_and_has_links() {
-        assert_actions::<BridgeRemove>(DoerTest {
-            config: DoerTestInput::Example("bridge/remove-bridge.janet"),
-            query_cmds: &[
-                Canned::Out(BRIDGE_EXISTS, "example"),
-                Canned::Out(
-                    "/usr/sbin/dladm show-bridge -po protect,priority,bhellotime,bfwddelay,forceproto,bmaxage example",
-                    "stp:4096:2:15:3:27",
-                ),
-                Canned::Out(
-                    "/usr/sbin/dladm show-bridge -lpo link example",
-                    "stub1\nstub2",
-                ),
-            ],
-            logged: &[
-                "example: remove",
-                "example: detaching links",
-                "example: deleting",
-            ],
-            cmds_run: &[
-                "/usr/sbin/dladm remove-bridge -l stub1 -l stub2 example",
-                "/usr/sbin/dladm delete-bridge example",
-            ],
-            change_made: true,
-            noop: false,
-        });
+        DoerTest::example("bridge/remove-bridge.janet")
+            .query(QUERY_EXISTS, "example")
+            .query(QUERY_PROPS, "stp:4096:2:15:3:27")
+            .query(QUERY_LINKS, "stub1\nstub2")
+            .logs("example: remove")
+            .logs("example: detaching links")
+            .logs("example: deleting")
+            .runs("/usr/sbin/dladm remove-bridge -l stub1 -l stub2 example")
+            .runs("/usr/sbin/dladm delete-bridge example")
+            .assert::<BridgeRemove>();
     }
 
     #[test]
     fn remove_when_bridge_exists_noop() {
-        assert_actions::<BridgeRemove>(DoerTest {
-            config: DoerTestInput::Example("bridge/remove-bridge.janet"),
-            query_cmds: &[
-                Canned::Out(BRIDGE_EXISTS, "example"),
-                Canned::Out(
-                    "/usr/sbin/dladm show-bridge -po protect,priority,bhellotime,bfwddelay,forceproto,bmaxage example",
-                    "stp:4096:2:15:3:27",
-                ),
-                Canned::Out("/usr/sbin/dladm show-bridge -lpo link example", ""),
-            ],
-            logged: &["example: remove", "example: deleting [noop]"],
-            cmds_run: &[],
-            change_made: true,
-            noop: true,
-        });
+        DoerTest::example("bridge/remove-bridge.janet")
+            .query(QUERY_EXISTS, "example")
+            .query(QUERY_PROPS, "stp:4096:2:15:3:27")
+            .query(QUERY_LINKS, "")
+            .logs("example: remove")
+            .logs("example: deleting [noop]")
+            .noop()
+            .assert::<BridgeRemove>();
     }
 
     #[test]

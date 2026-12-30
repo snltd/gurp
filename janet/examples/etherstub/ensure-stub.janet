@@ -1,1 +1,0 @@
-(etherstub/ensure "newstub0")
