@@ -55,24 +55,25 @@ impl std::fmt::Display for NameOrId {
     }
 }
 
-/// FromSource handles those :from properties which can be a value or a URL.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(try_from = "&str")]
+#[serde(from = "String")]
 pub enum FromSource {
-    // If we're in client/server mode, the front-end will have rewritten a file to a URL
     Url(Url),
     Path(Utf8PathBuf),
 }
 
-impl TryFrom<&str> for FromSource {
-    type Error = anyhow::Error;
-
-    fn try_from(value: &str) -> anyhow::Result<Self> {
-        if let Ok(url) = Url::parse(value) {
-            Ok(FromSource::Url(url))
-        } else {
-            Ok(FromSource::Path(Utf8PathBuf::from(value)))
+impl From<&str> for FromSource {
+    fn from(value: &str) -> Self {
+        match Url::parse(value) {
+            Ok(url) => FromSource::Url(url),
+            Err(_) => FromSource::Path(Utf8PathBuf::from(value)),
         }
+    }
+}
+
+impl From<String> for FromSource {
+    fn from(value: String) -> Self {
+        value.as_str().into()
     }
 }
 

@@ -127,7 +127,7 @@ impl ZfsEnsure {
         tracing::info!("creating filesystem: {} from snapshot", self.name);
 
         let from_source = self.create_from.as_deref().context("no create-from")?;
-        let archive = FromSource::try_from(from_source)?;
+        let archive = FromSource::from(from_source);
 
         let archive_path = file::local_or_remote(&archive, self.checksum.as_ref(), opts)?;
         let handle = File::open(archive_path.path())?;

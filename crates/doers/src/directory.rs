@@ -99,7 +99,7 @@ impl DirectoryEnsure {
 
             if !opts.noop {
                 archive::unpack(
-                    &FromSource::try_from(archive_str.as_str())?,
+                    &FromSource::from(archive_str.as_str()),
                     parent,
                     self.checksum.as_ref(),
                     opts,
@@ -121,7 +121,7 @@ impl DirectoryEnsure {
 
                 if !opts.noop {
                     archive::unpack(
-                        &FromSource::try_from(archive_str.as_str())?,
+                        &FromSource::from(archive_str.as_str()),
                         &self.path,
                         self.checksum.as_ref(),
                         opts,
