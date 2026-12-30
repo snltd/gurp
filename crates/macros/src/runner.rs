@@ -5,6 +5,22 @@ use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitStatus, Output};
 use std::rc::Rc;
 
+pub fn log_error(cmd: &Command, output: Output) -> String {
+    let cmd = common::cmd::to_string(cmd);
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let exit_code = &output.status.code();
+
+    tracing::error!(
+        command = cmd,
+        exit_code = exit_code,
+        stdout = stdout,
+        stderr = stderr
+    );
+
+    format!("error running external command '{cmd}'")
+}
+
 pub trait Runner {
     fn output(&self, cmd: &mut Command) -> io::Result<Output>;
     fn output_with_stdin(&self, cmd: &mut Command, stdin: &[u8]) -> io::Result<Output>;
@@ -114,6 +130,7 @@ impl FakeRunner {
 impl Runner for FakeRunner {
     fn output(&self, cmd: &mut Command) -> io::Result<Output> {
         let line = common::cmd::to_string(cmd);
+
         match self.canned.get(&line) {
             Some(o) => Ok(o.clone()),
             None => {
@@ -126,8 +143,7 @@ impl Runner for FakeRunner {
     fn output_with_stdin(&self, cmd: &mut Command, stdin: &[u8]) -> io::Result<Output> {
         let line = common::cmd::to_string(cmd);
         self.stdin.borrow_mut().push((line.clone(), stdin.to_vec()));
-        // canned responses still apply (e.g. to simulate failure); otherwise
-        // behave like any other mutation
+
         match self.canned.get(&line) {
             Some(o) => Ok(o.clone()),
             None => {

@@ -81,29 +81,30 @@ mod test {
     const QUERY_LIST: &str = "/usr/sbin/dladm show-etherstub -p -o link";
 
     #[test]
-    fn ensure_etherstub_does_not_exist() {
+    fn ensure_etherstub_is_created() {
         DoerTest::example("etherstub/ensure-stub0.janet")
             .query(QUERY_LIST, "gurp0")
             .logs("stub0: must create")
+            .logs("stub0: creating")
             .runs("/usr/sbin/dladm create-etherstub stub0")
             .assert::<EtherstubEnsure>();
     }
 
     #[test]
-    fn ensure_etherstub_does_exist() {
+    fn ensure_no_action_when_etherstub_exists() {
         DoerTest::example("etherstub/ensure-stub0.janet")
             .query(QUERY_LIST, "gurp0\nstub0")
             .logs("stub0: already exists")
-            .runs("/usr/sbin/dladm delete-etherstub oldstub0")
             .no_change()
             .assert::<EtherstubEnsure>();
     }
 
     #[test]
-    fn ensure_etherstub_does_not_exist_noop() {
+    fn ensure_etherstub_is_created_noop() {
         DoerTest::example("etherstub/ensure-stub0.janet")
             .query(QUERY_LIST, "gurp0")
             .logs("stub0: must create")
+            .logs("stub0: creating [noop]")
             .noop()
             .assert::<EtherstubEnsure>();
     }
@@ -113,7 +114,8 @@ mod test {
         DoerTest::example("etherstub/remove-stub0.janet")
             .query(QUERY_LIST, "gurp0\nstub0")
             .logs("stub0: must remove")
-            .runs("/usr/sbin/dladm delete-etherstub oldstub0")
+            .logs("stub0: removing")
+            .runs("/usr/sbin/dladm delete-etherstub stub0")
             .assert::<EtherstubRemove>();
     }
 
@@ -121,7 +123,8 @@ mod test {
     fn remove_etherstub_does_exist_noop() {
         DoerTest::example("etherstub/remove-stub0.janet")
             .query(QUERY_LIST, "gurp0\nstub0")
-            .logs("stub0: must remove [noop]")
+            .logs("stub0: must remove")
+            .logs("stub0: removing [noop]")
             .noop()
             .assert::<EtherstubRemove>();
     }
@@ -129,7 +132,7 @@ mod test {
     #[test]
     fn remove_etherstub_does_not_exist() {
         DoerTest::example("etherstub/remove-stub0.janet")
-            .query(QUERY_LIST, "stub0")
+            .query(QUERY_LIST, "")
             .logs("stub0: does not exist")
             .no_change()
             .assert::<EtherstubRemove>();

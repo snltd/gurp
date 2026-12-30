@@ -1,5 +1,4 @@
 use crate::util::apply::Apply;
-use crate::util::runner;
 use anyhow::Context;
 use common::constants::{ONE_RESOURCE_NO_CHANGE, ONE_RESOURCE_ONE_CHANGE};
 use common::types::{ApplyOpts, ApplySummary};
@@ -77,13 +76,13 @@ impl<T: Planned> Apply for T {
 }
 
 pub fn run_with_stdin(cmd: &mut Command, stdin: &[u8]) -> anyhow::Result<String> {
-    let output = runner::exec_with_stdin(cmd, stdin)
+    let output = macros::runner::exec_with_stdin(cmd, stdin)
         .with_context(|| format!("cannot run {}", common::cmd::to_string(cmd)))?;
 
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     } else {
-        anyhow::bail!(runner::log_error(cmd, output))
+        anyhow::bail!(macros::runner::log_error(cmd, output))
     }
 }
 
