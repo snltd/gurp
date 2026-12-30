@@ -33,10 +33,10 @@ None
 
 
 ```janet
-(etherstub/ensure "newstub0")
+(etherstub/ensure "stub0")
 ```
 
 
 ```janet
-(etherstub/remove "oldstub0")
+(etherstub/remove "stub0")
 ```

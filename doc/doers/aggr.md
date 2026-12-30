@@ -56,5 +56,5 @@ None
 
 
 ```janet
-(aggr/remove "aggr1")
+(aggr/remove "aggr0")
 ```
