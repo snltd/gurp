@@ -1,10 +1,10 @@
-use crate::types::ApplyResult;
 use anyhow::{Context, bail};
 use camino::Utf8PathBuf;
 use common::constants::{
     IPF_SVC, IPNAT_BIN, NO_RESOURCES_TO_CHANGE, ONE_RESOURCE_NO_CHANGE, ONE_RESOURCE_ONE_CHANGE,
 };
 use common::info;
+use common::types::ApplyResult;
 use common::types::{ApplyOpts, ApplySummary, ChangedIds};
 use os_types::GurpId;
 use serde::Deserialize;
@@ -105,7 +105,7 @@ impl IpnatRemove {
             let mut cmd = cmd!(IPNAT_BIN, "-FC");
 
             if !opts.noop {
-                run_cmd!(cmd).context("failed to clear NAT table")?;
+                run_cmd!(&mut cmd).context("failed to clear NAT table")?;
             }
 
             ret = ONE_RESOURCE_ONE_CHANGE;

@@ -1,7 +1,6 @@
-use crate::types::ApplyResult;
 use common::cmd;
 use common::constants::{APK_BIN, NO_RESOURCES_TO_CHANGE};
-use common::types::{ApplyOpts, ApplySummary, ChangedIds};
+use common::types::{ApplyOpts, ApplyResult, ApplySummary, ChangedIds};
 use os_types::GurpId;
 use regex::Regex;
 use serde::Deserialize;
@@ -80,7 +79,7 @@ pub fn collect_and_ensure(pkg_list: &EnsureList, opts: &ApplyOpts) -> ApplyResul
 
         tracing::debug!(command = cmd::to_string(&cmd));
 
-        run_cmd!(cmd)?;
+        run_cmd!(&mut cmd)?;
 
         Ok((
             ApplySummary {
@@ -132,7 +131,7 @@ pub fn collect_and_remove(pkg_list: &RemoveList, opts: &ApplyOpts) -> ApplyResul
 
         tracing::debug!(command = cmd::to_string(&cmd));
 
-        run_cmd!(cmd)?;
+        run_cmd!(&mut cmd)?;
 
         Ok((
             ApplySummary {

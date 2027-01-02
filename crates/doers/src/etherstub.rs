@@ -1,5 +1,6 @@
+use crate::util::{Action, Plan, Step, act};
 use anyhow::Context;
-use common::constants::{DLADM_BIN, ONE_RESOURCE_NO_CHANGE};
+use common::constants::DLADM_BIN;
 use common::types::{ApplyOpts, ApplySummary};
 use os_types::{GurpId, LinkName};
 use serde::Deserialize;
@@ -23,29 +24,49 @@ pub struct EtherstubRemove {
 
 impl EtherstubEnsure {
     pub fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
-        if etherstub_exists(&self.name)? {
-            tracing::debug!("{} already exists", self.name);
-            Ok(ONE_RESOURCE_NO_CHANGE)
+        act::reconcile(self.plan(exists(&self.name)?), opts)
+    }
+
+    fn plan(&self, exists: bool) -> Plan {
+        if exists {
+            Plan::unchanged(format!("{}: already exists", self.name))
         } else {
-            tracing::info!("creating {}", self.name);
-            cmd_change_or_noop!(opts, DLADM_BIN, "create-etherstub", &self.name)
+            Plan::change(
+                format!("{}: must create", self.name),
+                vec![Step::new(
+                    format!("{}: creating", self.name),
+                    Action::Run(cmd!(DLADM_BIN, "create-etherstub", &self.name)),
+                    None,
+                )],
+            )
         }
     }
 }
 
 impl EtherstubRemove {
     pub fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
-        if etherstub_exists(&self.name)? {
-            tracing::info!("Removing {}", self.name);
-            cmd_change_or_noop!(opts, DLADM_BIN, "delete-etherstub", &self.name)
+        let plan = self.plan(exists(&self.name)?);
+        act::reconcile(plan, opts)
+    }
+
+    fn plan(&self, exists: bool) -> Plan {
+        if exists {
+            Plan::change(
+                format!("{}: must remove", self.name),
+                vec![Step::new(
+                    format!("{}: removing", self.name),
+                    Action::Run(cmd!(DLADM_BIN, "delete-etherstub", &self.name)),
+                    None,
+                )],
+            )
         } else {
-            tracing::debug!("{} does not exist", self.name);
-            Ok(ONE_RESOURCE_NO_CHANGE)
+            Plan::unchanged(format!("{}: does not exist", self.name))
         }
     }
 }
 
-fn etherstub_exists(name: &LinkName) -> anyhow::Result<bool> {
+/// Does the given etherstub exist or not?
+fn exists(name: &LinkName) -> anyhow::Result<bool> {
     let dladm_output = cmd_output!(DLADM_BIN, "show-etherstub", "-p", "-o", "link")
         .with_context(|| format!("failed to test state of etherstub {name}"))?;
 
@@ -55,27 +76,65 @@ fn etherstub_exists(name: &LinkName) -> anyhow::Result<bool> {
 #[cfg(test)]
 mod test {
     use super::*;
-    use tester::deserialized_example;
+    use crate::util::spec_helper::DoerTest;
+
+    const QUERY_LIST: &str = "/usr/sbin/dladm show-etherstub -p -o link";
 
     #[test]
-    fn test_ensure_etherstub_deserialize() {
-        assert_eq!(
-            EtherstubEnsure {
-                id: GurpId::new("/NO-ROLE/etherstub/newstub0").unwrap(),
-                name: LinkName::new("newstub0").unwrap(),
-            },
-            deserialized_example("etherstub/ensure-stub.janet")
-        );
+    fn ensure_etherstub_is_created() {
+        DoerTest::example("etherstub/ensure-stub0.janet")
+            .query(QUERY_LIST, "gurp0")
+            .logs("stub0: must create")
+            .logs("stub0: creating")
+            .runs("/usr/sbin/dladm create-etherstub stub0")
+            .assert::<EtherstubEnsure>();
     }
 
     #[test]
-    fn test_remove_etherstub_deserialize() {
-        assert_eq!(
-            EtherstubRemove {
-                id: GurpId::new("/NO-ROLE/etherstub/oldstub0").unwrap(),
-                name: LinkName::new("oldstub0").unwrap(),
-            },
-            deserialized_example("etherstub/remove-stub.janet")
-        );
+    fn ensure_no_action_when_etherstub_exists() {
+        DoerTest::example("etherstub/ensure-stub0.janet")
+            .query(QUERY_LIST, "gurp0\nstub0")
+            .logs("stub0: already exists")
+            .no_change()
+            .assert::<EtherstubEnsure>();
+    }
+
+    #[test]
+    fn ensure_etherstub_is_created_noop() {
+        DoerTest::example("etherstub/ensure-stub0.janet")
+            .query(QUERY_LIST, "gurp0")
+            .logs("stub0: must create")
+            .logs("stub0: creating [noop]")
+            .noop()
+            .assert::<EtherstubEnsure>();
+    }
+
+    #[test]
+    fn remove_etherstub_does_exist() {
+        DoerTest::example("etherstub/remove-stub0.janet")
+            .query(QUERY_LIST, "gurp0\nstub0")
+            .logs("stub0: must remove")
+            .logs("stub0: removing")
+            .runs("/usr/sbin/dladm delete-etherstub stub0")
+            .assert::<EtherstubRemove>();
+    }
+
+    #[test]
+    fn remove_etherstub_does_exist_noop() {
+        DoerTest::example("etherstub/remove-stub0.janet")
+            .query(QUERY_LIST, "gurp0\nstub0")
+            .logs("stub0: must remove")
+            .logs("stub0: removing [noop]")
+            .noop()
+            .assert::<EtherstubRemove>();
+    }
+
+    #[test]
+    fn remove_etherstub_does_not_exist() {
+        DoerTest::example("etherstub/remove-stub0.janet")
+            .query(QUERY_LIST, "")
+            .logs("stub0: does not exist")
+            .no_change()
+            .assert::<EtherstubRemove>();
     }
 }

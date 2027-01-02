@@ -1,1 +1,1 @@
-(bridge/remove "unwanted")
+(bridge/remove "example")

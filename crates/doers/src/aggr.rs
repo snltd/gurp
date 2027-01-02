@@ -1,10 +1,10 @@
+use crate::util::{Action, Drift, Plan, Step, act};
 use anyhow::Context;
-use common::cmd;
-use common::constants::{DLADM_BIN, ONE_RESOURCE_NO_CHANGE, ONE_RESOURCE_ONE_CHANGE};
+use common::constants::DLADM_BIN;
 use common::types::{ApplyOpts, ApplySummary};
-use os_types::{GurpId, LinkName};
+use os_types::{GurpId, LinkName, MacAddress};
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::process::Command;
 
 #[derive(Deserialize, Debug)]
@@ -14,22 +14,25 @@ pub struct AggrEnsure {
     #[serde(rename = "_id")]
     pub id: GurpId,
     pub name: LinkName,
-    pub links: HashSet<LinkName>,
-    pub policy: String,
-    pub lacp_mode: Option<String>,
-    pub lacp_timer: Option<String>,
-    pub mac_address: Option<String>,
+    #[serde(default)]
+    pub links: BTreeSet<LinkName>,
+    #[serde(flatten)]
+    pub props: AggrProps,
 }
 
-#[derive(Debug)]
-#[cfg_attr(test, derive(PartialEq))]
-pub struct ExtantAggr {
-    pub name: LinkName,
-    pub links: HashSet<LinkName>,
+#[derive(Deserialize, Debug)]
+struct AggrState {
+    links: BTreeSet<LinkName>,
+    props: AggrProps,
+}
+
+#[derive(Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub struct AggrProps {
     pub policy: String,
     pub lacp_mode: String,
     pub lacp_timer: String,
-    pub mac_address: Option<String>,
+    pub mac_address: Option<MacAddress>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -42,96 +45,56 @@ pub struct AggrRemove {
 
 impl AggrEnsure {
     pub fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
-        if let Some(extant_aggr) = aggr_info(&self.name)? {
-            tracing::debug!("{} already exists", self.name);
-            self.align_aggr(&extant_aggr, opts)
+        let current_state = self.query()?;
+        act::reconcile(self.plan(current_state.as_ref()), opts)
+    }
+
+    fn query(&self) -> anyhow::Result<Option<AggrState>> {
+        if !exists(&self.name) {
+            return Ok(None);
+        }
+
+        let info = raw_aggr_info().with_context(|| format!("cannot get info for {}", self.name))?;
+        let extended_info = extended_info()
+            .with_context(|| format!("cannot get extended info for {}", self.name))?;
+        let links = links(&extended_info);
+
+        let mac_address = if self.props.mac_address.is_some() {
+            Some(mac_address(&extended_info)?)
         } else {
-            self.create_aggr(opts)
+            None
+        };
+
+        let props = aggr_props(&info, mac_address, &self.name)
+            .with_context(|| format!("cannot get props for {}", self.name))?;
+
+        Ok(Some(AggrState { links, props }))
+    }
+
+    fn plan(&self, current: Option<&AggrState>) -> Plan {
+        match current {
+            None => Plan::change(
+                format!("{}: must create", self.name),
+                vec![self.step_create()],
+            ),
+            // To change the links we need to destroy and re-create the aggr
+            Some(s) if s.links != self.links => Plan::change(
+                format!("{}: must recreate [incorrect links]", self.name),
+                vec![plan_remove(&self.name), self.step_create()],
+            ),
+            Some(s) if s.props != self.props => self.plan_align(&s.props),
+            Some(_) => Plan::unchanged(format!("{}: correct", self.name)),
         }
     }
 
-    fn align_aggr(
-        &self,
-        extant_aggr: &ExtantAggr,
-        opts: &ApplyOpts,
-    ) -> anyhow::Result<ApplySummary> {
-        if extant_aggr.links != self.links {
-            tracing::info!("Recreating aggr {}", self.name);
-            cmd_change_or_noop!(opts, DLADM_BIN, "delete-aggr", &self.name)?;
-            return self.create_aggr(opts);
-        }
-
-        let mut args = Vec::new();
-
-        if extant_aggr.policy != self.policy {
-            tracing::info!(
-                "aggr {} policy: {} -> {}",
-                self.name,
-                extant_aggr.policy,
-                self.policy
-            );
-            args.extend(["-P", &self.policy]);
-        }
-
-        if let Some(lacp_mode) = &self.lacp_mode
-            && lacp_mode != &extant_aggr.lacp_mode
-        {
-            tracing::info!(
-                "aggr {} lacp_mode: {} -> {}",
-                self.name,
-                extant_aggr.lacp_mode,
-                lacp_mode
-            );
-            args.extend(["-L", &self.policy]);
-        }
-
-        if let Some(lacp_timer) = &self.lacp_timer
-            && lacp_timer != &extant_aggr.lacp_timer
-        {
-            tracing::info!(
-                "aggr {} lacp_timer: {} -> {}",
-                self.name,
-                extant_aggr.lacp_timer,
-                lacp_timer
-            );
-            args.extend(["-T", lacp_timer]);
-        }
-
-        if args.is_empty() {
-            tracing::debug!("aggr {} is correct", self.name);
-            Ok(ONE_RESOURCE_NO_CHANGE)
-        } else {
-            let mut cmd = Command::new(DLADM_BIN);
-            cmd.arg("modify-aggr");
-            cmd.args(args);
-            cmd.arg(&self.name);
-
-            tracing::debug!(command = cmd::to_string(&cmd));
-
-            if !opts.noop {
-                run_cmd!(cmd).with_context(|| format!("failed to modify aggr {}", self.name))?;
-            }
-
-            Ok(ONE_RESOURCE_ONE_CHANGE)
-        }
-    }
-
-    fn create_aggr(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
-        tracing::info!("creating {}", self.name);
-
+    fn step_create(&self) -> Step {
         let mut cmd = Command::new(DLADM_BIN);
         cmd.arg("create-aggr");
-        cmd.args(["-P", &self.policy]);
+        cmd.args(["-P", &self.props.policy]);
+        cmd.args(["-L", &self.props.lacp_mode]);
+        cmd.args(["-T", &self.props.lacp_timer]);
 
-        if let Some(mode) = &self.lacp_mode {
-            cmd.args(["-L", mode]);
-        }
-
-        if let Some(timer) = &self.lacp_timer {
-            cmd.args(["-T", timer]);
-        }
-
-        if let Some(mac_addr) = &self.mac_address {
+        if let Some(mac_addr) = &self.props.mac_address {
             cmd.args(["-u", &mac_addr.to_string()]);
         }
 
@@ -140,29 +103,134 @@ impl AggrEnsure {
         }
 
         cmd.arg(&self.name);
-        tracing::debug!(command = cmd::to_string(&cmd));
+        Step::new(format!("{}: creating", self.name), Action::Run(cmd), None)
+    }
 
-        if !opts.noop {
-            run_cmd!(cmd).with_context(|| format!("failed to create aggr {}", self.name))?;
+    fn plan_align(&self, current: &AggrProps) -> Plan {
+        let mut drift = Drift::default();
+        drift.check("policy", "-P", &current.policy, &self.props.policy);
+        drift.check("lacp_mode", "-L", &current.lacp_mode, &self.props.lacp_mode);
+        drift.check(
+            "lacp_timer",
+            "-T",
+            &current.lacp_timer,
+            &self.props.lacp_timer,
+        );
+
+        if self.props.mac_address.is_some() {
+            drift.check_opt(
+                "mac_address",
+                "-u",
+                &current.mac_address,
+                &self.props.mac_address,
+            );
         }
 
-        Ok(ONE_RESOURCE_ONE_CHANGE)
+        if drift.is_empty() {
+            return Plan::unchanged(format!("{}: no change", self.name));
+        }
+
+        let mut cmd = Command::new(DLADM_BIN);
+        cmd.arg("modify-aggr");
+        cmd.args(drift.args());
+        cmd.arg(&self.name);
+
+        Plan::change(
+            format!("{}: modify", self.name),
+            vec![Step::new(
+                format!("{}: modifying ({})", self.name, drift.summary()),
+                Action::Run(cmd),
+                None,
+            )],
+        )
     }
 }
 
 impl AggrRemove {
     pub fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
-        if aggr_info(&self.name)?.is_some() {
-            tracing::info!("Removing {}", self.name);
-            cmd_change_or_noop!(opts, DLADM_BIN, "delete-aggr", &self.name)
+        let plan = self.plan(exists(&self.name));
+        act::reconcile(plan, opts)
+    }
+
+    fn plan(&self, exists: bool) -> Plan {
+        if exists {
+            Plan::change(
+                format!("{}: must remove", self.name),
+                vec![plan_remove(&self.name)],
+            )
         } else {
-            tracing::debug!("{} does not exist", self.name);
-            Ok(ONE_RESOURCE_NO_CHANGE)
+            Plan::unchanged(format!("{}: does not exist", self.name))
         }
     }
 }
 
-fn extract_info(name: &LinkName, raw_info: &str, raw_x_info: &str) -> Option<ExtantAggr> {
+/// Does the given aggr exist?
+fn exists(name: &LinkName) -> bool {
+    cmd_success!(DLADM_BIN, "show-aggr", "-po", "link", name.to_string())
+}
+
+fn plan_remove(name: &LinkName) -> Step {
+    Step::new(
+        format!("{name}: removing"),
+        Action::Run(cmd!(DLADM_BIN, "delete-aggr", name)),
+        None,
+    )
+}
+
+fn extended_info() -> anyhow::Result<String> {
+    cmd_output!(DLADM_BIN, "show-aggr", "-xpo", "link,port,address")
+}
+
+fn links(raw_link_info: &str) -> BTreeSet<LinkName> {
+    raw_link_info
+        .lines()
+        .filter_map(|l| {
+            let mut chunks = l.splitn(3, ":");
+
+            if let Some(_aggr) = chunks.next()
+                && let Some(link) = chunks.next()
+                && !link.is_empty()
+                && let Some(link_name) = LinkName::new(link).ok()
+            {
+                Some(LinkName::new(link_name.to_string()).unwrap())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn mac_address(raw_link_info: &str) -> anyhow::Result<MacAddress> {
+    let line = raw_link_info
+        .lines()
+        .next()
+        .context("no information in raw extended info")?;
+
+    let raw_addr = line
+        .splitn(2, "::")
+        .last()
+        .context("no MAC address in extended info")?
+        .replace('\\', "");
+
+    println!("{raw_addr}");
+    MacAddress::try_from(raw_addr).context("cannot parse MAC address")
+}
+
+fn raw_aggr_info() -> anyhow::Result<String> {
+    cmd_output!(
+        DLADM_BIN,
+        "show-aggr",
+        "-po",
+        "link,policy,addrpolicy,lacpactivity,lacptimer"
+    )
+    .context("cannot get list of aggrs")
+}
+
+fn aggr_props(
+    raw_info: &str,
+    mac_address: Option<MacAddress>,
+    name: &LinkName,
+) -> Option<AggrProps> {
     if let Some(aggr_row) = raw_info
         .lines()
         .find(|l| l.starts_with(&format!("{name}:")))
@@ -175,30 +243,11 @@ fn extract_info(name: &LinkName, raw_info: &str, raw_x_info: &str) -> Option<Ext
             && let Some(lacp_mode) = chunks.next()
             && let Some(lacp_timer) = chunks.next()
         {
-            let links = raw_x_info
-                .lines()
-                .filter_map(|l| {
-                    let mut chunks = l.split(":");
-
-                    if let Some(_aggr) = chunks.next()
-                        && let Some(link) = chunks.next()
-                        && !link.is_empty()
-                        && let Some(link_name) = LinkName::new(link).ok()
-                    {
-                        Some(LinkName::new(link_name.to_string()).unwrap())
-                    } else {
-                        None
-                    }
-                })
-                .collect::<HashSet<_>>();
-
-            Some(ExtantAggr {
-                name: name.to_owned(),
-                links,
+            Some(AggrProps {
                 policy: policy.to_owned(),
                 lacp_mode: lacp_mode.to_owned(),
                 lacp_timer: lacp_timer.to_owned(),
-                mac_address: None,
+                mac_address,
             })
         } else {
             None
@@ -208,86 +257,189 @@ fn extract_info(name: &LinkName, raw_info: &str, raw_x_info: &str) -> Option<Ext
     }
 }
 
-fn aggr_info(name: &LinkName) -> anyhow::Result<Option<ExtantAggr>> {
-    let raw_info = cmd_output!(
-        DLADM_BIN,
-        "show-aggr",
-        "-po",
-        "link,policy,addrpolicy,lacpactivity,lacptimer"
-    )
-    .context("cannot get list of aggrs")?;
-
-    let raw_x_info = cmd_output!(DLADM_BIN, "show-aggr", "-xpo", "link,port")
-        .context("cannot get aggr link info")?;
-
-    Ok(extract_info(name, &raw_info, &raw_x_info))
-}
-
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::util::spec_helper::DoerTest;
     use indoc::indoc;
-    use tester::deserialized_example;
+    use os_types::MacAddress;
+
+    const QUERY_EXISTS: &str = "/usr/sbin/dladm show-aggr -po link aggr0";
+    const QUERY_PROPS: &str =
+        "/usr/sbin/dladm show-aggr -po link,policy,addrpolicy,lacpactivity,lacptimer";
+    const QUERY_LINKS: &str = "/usr/sbin/dladm show-aggr -xpo link,port,address";
+
+    const CREATE_COMMAND: &str = "/usr/sbin/dladm create-aggr -P L2,L3 -L off -T long -u 02:08:20:30:a8:55 -l vioif1 -l vioif2 -l vioif3 aggr0";
+
+    const EXTENDED_OUTPUT: &str = indoc! {
+          r#"aggr0::2\:8\:20\:30\:a8\:55
+                aggr0:vioif1:2\:8\:20\:5a\:5d\:b0
+                aggr0:vioif2:2\:8\:20\:c\:58\:c2
+                aggr0:vioif3:2\:8\:20\:64\:e7\:5a"#
+    };
 
     #[test]
-    fn test_extract_info() {
+    fn ensure_when_aggr_does_not_exist() {
+        DoerTest::example("aggr/ensure-aggr0.janet")
+            .query_fails(QUERY_EXISTS)
+            .logs("aggr0: must create")
+            .runs(CREATE_COMMAND)
+            .assert::<AggrEnsure>();
+    }
+
+    #[test]
+    fn ensure_when_aggr_does_not_exist_noop() {
+        DoerTest::example("aggr/ensure-aggr0.janet")
+            .query_fails(QUERY_EXISTS)
+            .logs("aggr0: must create")
+            .noop()
+            .assert::<AggrEnsure>();
+    }
+
+    #[test]
+    fn ensure_when_aggr_exists_and_is_correct() {
+        DoerTest::example("aggr/ensure-aggr0.janet")
+            .query(QUERY_EXISTS, "aggr0")
+            .query(QUERY_LINKS, EXTENDED_OUTPUT)
+            .query(QUERY_PROPS, "aggr0:L2,L3:auto:off:long")
+            .logs("aggr0: correct")
+            .no_change()
+            .assert::<AggrEnsure>();
+    }
+
+    #[test]
+    fn ensure_when_aggr_exists_but_links_and_policy_are_incorrect() {
+        DoerTest::example("aggr/ensure-aggr0.janet")
+            .query(QUERY_EXISTS, "aggr0")
+            .query(
+                QUERY_LINKS,
+                indoc! {
+                  r#"aggr0::2\:8\:20\:30\:a8\:55
+                        aggr0:vioif1:2\:8\:20\:5a\:5d\:b0
+                        aggr0:vioif2:2\:8\:20\:c\:58\:c2"#
+                },
+            )
+            .query(QUERY_PROPS, "aggr0:L2,L3:auto:off:long")
+            .runs("/usr/sbin/dladm delete-aggr aggr0")
+            .runs( "/usr/sbin/dladm create-aggr -P L2,L3 -L off -T long -u 02:08:20:30:a8:55 -l vioif1 -l vioif2 -l vioif3 aggr0")                                   
+            .logs("aggr0: must recreate [incorrect links]")
+            .assert::<AggrEnsure>();
+    }
+
+    #[test]
+    fn ensure_when_aggr_exists_but_mac_address_is_incorrect() {
+        DoerTest::example("aggr/ensure-aggr0.janet")
+            .query(QUERY_EXISTS, "aggr0")
+            .query(
+                QUERY_LINKS,
+                indoc! {
+                  r#"aggr0::2\:8\:20\:5a\:5d\:b0
+                        aggr0:vioif1:2\:8\:20\:5a\:5d\:b0
+                        aggr0:vioif2:2\:8\:20\:c\:58\:c2
+                        aggr0:vioif3:2\:8\:20\:64\:e7\:5a"#
+                },
+            )
+            .query(QUERY_PROPS, "aggr0:L2,L3:auto:off:long")
+            .runs("/usr/sbin/dladm modify-aggr -u 02:08:20:30:a8:55 aggr0")
+            .logs("aggr0: modifying (mac_address: 02:08:20:5a:5d:b0 -> 02:08:20:30:a8:55)")
+            .assert::<AggrEnsure>();
+    }
+
+    #[test]
+    fn ensure_when_aggr_exists_but_lacp_mode_and_policy_are_incorrect() {
+        DoerTest::example("aggr/ensure-aggr0.janet")
+            .query(QUERY_EXISTS, "aggr0")
+            .query(QUERY_LINKS, EXTENDED_OUTPUT)
+            .query(QUERY_PROPS, "aggr0:L4:auto:active:long")
+            .runs("/usr/sbin/dladm modify-aggr -P L2,L3 -L off aggr0")
+            .logs("modifying (policy: L4 -> L2,L3, lacp_mode: active -> off)")
+            .assert::<AggrEnsure>();
+    }
+
+    #[test]
+    fn remove_when_aggr_does_not_exist() {
+        DoerTest::example("aggr/remove-aggr0.janet")
+            .query_fails(QUERY_EXISTS)
+            .logs("aggr0: does not exist")
+            .no_change()
+            .assert::<AggrRemove>();
+    }
+
+    #[test]
+    fn remove_when_aggr_exists() {
+        DoerTest::example("aggr/remove-aggr0.janet")
+            .query(QUERY_EXISTS, "aggr0")
+            .runs("/usr/sbin/dladm delete-aggr aggr0")
+            .logs("aggr0: removing")
+            .assert::<AggrRemove>();
+    }
+
+    #[test]
+    fn remove_when_aggr_exists_noop() {
+        DoerTest::example("aggr/remove-aggr0.janet")
+            .query(QUERY_EXISTS, "aggr0")
+            .logs("aggr0: removing [noop]")
+            .noop()
+            .assert::<AggrRemove>();
+    }
+
+    #[test]
+    fn links_are_extracted_correctly() {
         assert_eq!(
-            ExtantAggr {
-                name: LinkName::new("aggr0").unwrap(),
-                links: HashSet::from([
-                    LinkName::new("vioif1").unwrap(),
-                    LinkName::new("vioif2").unwrap()
-                ]),
+            BTreeSet::from([
+                LinkName::new("vioif1").unwrap(),
+                LinkName::new("vioif3").unwrap(),
+                LinkName::new("vioif2").unwrap()
+            ]),
+            links(EXTENDED_OUTPUT)
+        );
+
+        assert_eq!(BTreeSet::new(), links(""));
+    }
+
+    #[test]
+    fn mac_address_is_extracted_correctly() {
+        assert_eq!(
+            MacAddress::try_from("2:8:20:30:a8:55").unwrap(),
+            mac_address(EXTENDED_OUTPUT).unwrap()
+        );
+    }
+
+    #[test]
+    fn props_are_extracted_correctly() {
+        let raw_output = indoc! {
+           "aggr0:L4:auto:off:short
+            aggr1:L2:auto:active:long",
+        };
+
+        assert_eq!(
+            AggrProps {
                 policy: "L4".to_owned(),
                 lacp_timer: "short".to_owned(),
                 lacp_mode: "off".to_owned(),
                 mac_address: None,
             },
-            extract_info(
-                &LinkName::new("aggr0").unwrap(),
-                indoc! {
-                "aggr0:L4:auto:off:short
-                 aggr1:L4:auto:off:short",
+            aggr_props(raw_output, None, &LinkName::new("aggr0").unwrap(),).unwrap()
+        );
 
-                 },
-                indoc! {
-                "aggr0:
-                      aggr0:vioif2
-                      aggr0:vioif1"
-                  }
+        assert_eq!(
+            AggrProps {
+                policy: "L2".to_owned(),
+                lacp_timer: "long".to_owned(),
+                lacp_mode: "active".to_owned(),
+                mac_address: Some(MacAddress::try_from("02:08:20:5a:5d:b0").unwrap()),
+            },
+            aggr_props(
+                raw_output,
+                Some(MacAddress::try_from("2:8:20:5a:5d:b0").unwrap()),
+                &LinkName::new("aggr1").unwrap(),
             )
             .unwrap()
         );
-    }
 
-    #[test]
-    fn test_ensure_aggr_deserialize() {
         assert_eq!(
-            AggrEnsure {
-                id: GurpId::new("/NO-ROLE/aggr/aggr0").unwrap(),
-                name: LinkName::new("aggr0").unwrap(),
-                policy: "L2,L3".to_owned(),
-                lacp_timer: Some("long".to_owned()),
-                lacp_mode: None,
-                mac_address: None,
-                links: HashSet::from([
-                    LinkName::new("vioif1").unwrap(),
-                    LinkName::new("vioif2").unwrap(),
-                    LinkName::new("vioif3").unwrap(),
-                ])
-            },
-            deserialized_example("aggr/ensure-01.janet")
-        );
-    }
-
-    #[test]
-    fn test_remove_aggr_deserialize() {
-        assert_eq!(
-            AggrRemove {
-                id: GurpId::new("/NO-ROLE/aggr/aggr1").unwrap(),
-                name: LinkName::new("aggr1").unwrap(),
-            },
-            deserialized_example("aggr/remove-01.janet")
+            None,
+            aggr_props(raw_output, None, &LinkName::new("aggr2").unwrap())
         );
     }
 }

@@ -5,7 +5,7 @@ use anyhow::Context;
 use serde::Deserialize;
 use url::Url;
 
-#[derive(Deserialize, PartialEq, Debug)]
+#[derive(Deserialize, PartialEq, Debug, Clone)]
 #[serde(rename_all = "kebab-case")]
 pub enum HashValue {
     Literal(String),
@@ -13,7 +13,7 @@ pub enum HashValue {
     Suffix(String),
 }
 
-#[derive(Deserialize, PartialEq, Debug)]
+#[derive(Deserialize, PartialEq, Debug, Clone)]
 pub struct Checksum {
     pub algorithm: HashAlgorithm,
     #[serde(flatten)]

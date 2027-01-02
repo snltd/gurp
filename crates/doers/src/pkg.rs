@@ -1,7 +1,7 @@
-use crate::types::ApplyResult;
 use anyhow::Context;
 use common::cmd;
 use common::constants::{NO_RESOURCES_TO_CHANGE, PKG_BIN};
+use common::types::ApplyResult;
 use common::types::{ApplyOpts, ApplySummary, ChangedIds};
 use os_types::GurpId;
 use serde::Deserialize;
@@ -86,7 +86,7 @@ pub fn collect_and_ensure(pkg_list: &EnsureList, opts: &ApplyOpts) -> ApplyResul
         cmd.args(&install_list);
         tracing::debug!(command = cmd::to_string(&cmd));
 
-        run_cmd!(cmd).context("failed to install packages")?;
+        run_cmd!(&mut cmd).context("failed to install packages")?;
 
         Ok((
             ApplySummary {
@@ -142,7 +142,7 @@ pub fn collect_and_remove(pkg_list: &RemoveList, opts: &ApplyOpts) -> ApplyResul
         cmd.args(&remove_list);
         tracing::debug!(command = cmd::to_string(&cmd));
 
-        run_cmd!(cmd).context("failed to remove packages")?;
+        run_cmd!(&mut cmd).context("failed to remove packages")?;
 
         Ok((
             ApplySummary {

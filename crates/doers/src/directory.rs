@@ -1,14 +1,14 @@
-use anyhow::{Context, ensure};
-use camino::Utf8PathBuf;
-use common::constants::{ONE_RESOURCE_NO_CHANGE, ONE_RESOURCE_ONE_CHANGE, PROTECTED_DIRS};
+use crate::util::helpers::Perms;
+use crate::util::helpers::{self, Metadata};
+use crate::util::plan::{self, PermPlan};
+use crate::util::{Action, Plan, Step, act};
+use anyhow::{Context, bail, ensure};
+use camino::{Utf8Path, Utf8PathBuf};
+use common::constants::PROTECTED_DIRS;
 use common::types::{ApplyOpts, ApplySummary};
-use nix::unistd::{Gid, Uid};
-use os_types::{FileMode, GurpId};
+use os_types::GurpId;
 use serde::Deserialize;
-use std::fs;
-use util::archive;
 use util::checksum::Checksum;
-use util::file::{self, FileMetadata, FromSource, NameOrId};
 
 #[derive(Deserialize, Debug)]
 #[cfg_attr(test, derive(PartialEq))]
@@ -19,26 +19,10 @@ pub struct DirectoryEnsure {
     #[serde(rename = "name")]
     pub path: Utf8PathBuf,
     #[serde(flatten)]
-    pub desired_state: DesiredDirectoryState,
+    pub props: Metadata,
     pub checksum: Option<Checksum>,
     pub create_from: Option<String>,
     pub create_with: Option<String>,
-}
-
-#[derive(Deserialize, Debug)]
-#[cfg_attr(test, derive(PartialEq))]
-pub struct DesiredDirectoryState {
-    pub group: NameOrId,
-    pub mode: FileMode,
-    pub owner: NameOrId,
-}
-
-#[derive(Debug)]
-#[cfg_attr(test, derive(PartialEq))]
-pub struct DirectoryState {
-    pub gid: Gid,
-    pub mode: FileMode,
-    pub uid: Uid,
 }
 
 #[derive(Deserialize, Debug)]
@@ -52,7 +36,27 @@ pub struct DirectoryRemove {
 
 impl DirectoryEnsure {
     pub fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
-        let mut changed = false;
+        if self.create_from.is_some() && self.create_with.is_some() {
+            bail!("at most of create-from and create-with is allowed");
+        }
+
+        let current_state = self.query()?;
+
+        let path_parent = if self.create_from.is_some() {
+            Some(
+                self.path
+                    .parent()
+                    .with_context(|| format!("cannot get parent of {}", self.path))?,
+            )
+        } else {
+            None
+        };
+
+        act::reconcile(self.plan(&current_state, path_parent), opts)
+    }
+
+    fn query(&self) -> anyhow::Result<PermPlan> {
+        let desired_perms = self.props.resolved()?;
 
         if self.path.exists() {
             ensure!(
@@ -60,104 +64,133 @@ impl DirectoryEnsure {
                 "{} exists and is not a directory",
                 self.path
             );
-        } else {
-            changed = true;
-            self.create_directory(opts)?
-        }
 
-        if file::ensure_metadata(
-            &self.path,
-            FileMetadata {
-                group: &self.desired_state.group,
-                mode: &self.desired_state.mode,
-                owner: &self.desired_state.owner,
-            },
-            opts,
-        )? {
-            changed = true
-        }
-
-        if changed {
-            Ok(ONE_RESOURCE_ONE_CHANGE)
+            Ok(PermPlan {
+                current: Some(helpers::current_perms(&self.path)?),
+                desired: desired_perms,
+            })
         } else {
-            Ok(ONE_RESOURCE_NO_CHANGE)
+            Ok(PermPlan {
+                current: None,
+                desired: desired_perms,
+            })
         }
     }
 
-    fn create_directory(&self, opts: &ApplyOpts) -> anyhow::Result<()> {
-        if let Some(ref archive_str) = self.create_from {
-            tracing::info!(
-                "creating directory: {} from archive {}",
-                &self.path,
-                archive_str
-            );
-
-            let parent = self
-                .path
-                .parent()
-                .with_context(|| format!("cannot get parent of {}", self.path))?;
-
-            if !opts.noop {
-                archive::unpack(
-                    &FromSource::try_from(archive_str.as_str())?,
-                    parent,
-                    self.checksum.as_ref(),
-                    opts,
-                )?;
+    fn plan(&self, perms: &PermPlan, parent: Option<&Utf8Path>) -> Plan {
+        if let Some(current) = &perms.current {
+            // A directory exists
+            if *current == perms.desired {
+                Plan::unchanged(format!("{}: correct", self.path))
+            } else {
+                plan::plan_perms(&self.path, perms)
             }
         } else {
-            tracing::info!("creating directory: {}", self.path);
-
-            if !opts.noop {
-                fs::create_dir_all(&self.path)?;
-            }
-
-            if let Some(ref archive_str) = self.create_with {
-                tracing::info!(
-                    "populating {} with contents of archive {}",
-                    self.path,
-                    archive_str,
-                );
-
-                if !opts.noop {
-                    archive::unpack(
-                        &FromSource::try_from(archive_str.as_str())?,
-                        &self.path,
-                        self.checksum.as_ref(),
-                        opts,
-                    )?;
-                }
+            // No directory exists
+            if let Some(archive) = &self.create_from {
+                Plan::change(
+                    format!("{}: create from archive {archive}", self.path),
+                    vec![
+                        self.archive_step(parent.expect("archive is unset"), archive),
+                        self.owner_step(&perms.desired),
+                        self.mode_step(perms.desired.mode),
+                    ],
+                )
+            } else if let Some(archive) = &self.create_with {
+                Plan::change(
+                    format!("{}: create with archive {archive}", self.path),
+                    vec![
+                        self.mkdir_step(),
+                        self.archive_step(&self.path, archive),
+                        self.owner_step(&perms.desired),
+                        self.mode_step(perms.desired.mode),
+                    ],
+                )
+            } else {
+                Plan::change(
+                    format!("{}: create", self.path),
+                    vec![
+                        self.mkdir_step(),
+                        self.owner_step(&perms.desired),
+                        self.mode_step(perms.desired.mode),
+                    ],
+                )
             }
         }
+    }
 
-        Ok(())
+    fn archive_step(&self, target_dir: &Utf8Path, archive: &str) -> Step {
+        Step::new(
+            format!("{}: unpack archive: {archive} in {target_dir}", self.path),
+            Action::UnpackArchive {
+                target_dir: target_dir.to_owned(),
+                archive: archive.to_owned(),
+                checksum: self.checksum.clone(),
+            },
+            None,
+        )
+    }
+
+    fn mkdir_step(&self) -> Step {
+        Step::new(
+            format!("{}: create directory", self.path),
+            Action::CreateDir(self.path.clone()),
+            None,
+        )
+    }
+
+    fn mode_step(&self, mode: u32) -> Step {
+        Step::new(
+            format!("{}: set mode to {mode:04o}", self.path),
+            Action::SetMode {
+                path: self.path.clone(),
+                mode,
+            },
+            None,
+        )
+    }
+
+    fn owner_step(&self, desired: &Perms) -> Step {
+        Step::new(
+            format!("{}: set ownership", self.path),
+            Action::SetOwnerAndGroup {
+                path: self.path.clone(),
+                owner: desired.owner,
+                group: desired.group,
+            },
+            None,
+        )
     }
 }
 
 impl DirectoryRemove {
     pub fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
-        if self.path.exists() {
-            ensure!(
-                self.path.is_dir(),
-                "asked to remove {} but it is not a directory",
-                self.path
-            );
+        ensure!(
+            !PROTECTED_DIRS.contains(&self.path),
+            format!("{}: protected resource", self.path)
+        );
 
-            ensure!(
-                !PROTECTED_DIRS.contains(&self.path),
-                format!("protected resource: {}", self.path)
-            );
+        let exists = self.path.exists();
 
-            tracing::info!("removing directory: {}", self.path);
+        if exists && !self.path.is_dir() {
+            bail!("{}: is not a directory", self.path);
+        }
 
-            if !opts.noop {
-                fs::remove_dir_all(&self.path)?;
-            }
+        act::reconcile(self.plan(exists), opts)
+    }
 
-            Ok(ONE_RESOURCE_ONE_CHANGE)
+    fn plan(&self, exists: bool) -> Plan {
+        if exists {
+            Plan::change(
+                format!("{}: remove", self.path),
+                vec![Step::new(
+                    format!("{}: removing", self.path),
+                    Action::RemoveDir(self.path.to_owned()),
+                    None,
+                )],
+            )
         } else {
-            tracing::debug!("not present: {}", self.path);
-            Ok(ONE_RESOURCE_NO_CHANGE)
+            Plan::unchanged(format!("{}: does not exist", self.path))
         }
     }
 }
@@ -166,11 +199,16 @@ impl DirectoryRemove {
 mod test {
     use super::*;
     use camino_tempfile_ext::prelude::*;
+    use common::constants::{ONE_RESOURCE_NO_CHANGE, ONE_RESOURCE_ONE_CHANGE};
     use indoc::formatdoc;
+    use os_types::FileMode;
     use pretty_assertions::assert_eq;
     use snltest::fixture;
+    use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use tester::{deserialized_example, janet2json, my_group, my_user};
+    use tracing_test::traced_test;
+    use util::file::NameOrId;
 
     #[test]
     fn test_deserialize_ensure_directory_defaults() {
@@ -181,7 +219,7 @@ mod test {
                 create_from: None,
                 create_with: None,
                 checksum: None,
-                desired_state: DesiredDirectoryState {
+                props: Metadata {
                     owner: NameOrId::Name("root".to_owned()),
                     group: NameOrId::Name("root".to_owned()),
                     mode: FileMode::new("755").unwrap(),
@@ -200,7 +238,7 @@ mod test {
                 create_from: None,
                 create_with: None,
                 checksum: None,
-                desired_state: DesiredDirectoryState {
+                props: Metadata {
                     owner: NameOrId::Id(4),
                     group: NameOrId::Id(12),
                     mode: FileMode::new("2750").unwrap(),
@@ -219,7 +257,7 @@ mod test {
                 create_from: None,
                 create_with: None,
                 checksum: None,
-                desired_state: DesiredDirectoryState {
+                props: Metadata {
                     owner: NameOrId::Name("adm".to_owned()),
                     group: NameOrId::Name("sys".to_owned()),
                     mode: FileMode::new("0700").unwrap(),
@@ -260,6 +298,7 @@ mod test {
     }
 
     #[test]
+    #[traced_test]
     fn test_directory_ensure_already_exists() {
         let temp_dir = Utf8TempDir::new().unwrap();
         let dir = temp_dir.child("test_directory");
@@ -283,13 +322,13 @@ mod test {
 
         assert_eq!(
             ONE_RESOURCE_NO_CHANGE,
-            sut.apply(&ApplyOpts {
-                noop: true,
-                ..Default::default()
-            })
-            .unwrap()
+            sut.apply(&ApplyOpts::default()).unwrap()
         );
         assert!(dir.exists());
+        assert!(
+            logs_contain("test_directory: correct"),
+            "logs did not contain success message",
+        );
     }
 
     #[test]
@@ -426,11 +465,11 @@ mod test {
         assert!(!dir.exists());
 
         let json_def = janet2json(&formatdoc! { r#"
-            (directory/ensure "{}"
-                :mode "0750"
-                :owner "{}"
-                :group "{}"
-                :create-from "{}")"#,
+                (directory/ensure "{}"
+                    :mode "0750"
+                    :owner "{}"
+                    :group "{}"
+                    :create-from "{}")"#,
             &dir.as_path(),
             my_user(),
             my_group(),

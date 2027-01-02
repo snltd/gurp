@@ -83,7 +83,7 @@ pub fn set_state(
         if opts.noop {
             Ok("noop".to_owned())
         } else {
-            run_cmd!(cmd).with_context(|| format!("failed to run {SVCADM_BIN} {action} {svc}"))
+            run_cmd!(&mut cmd).with_context(|| format!("failed to run {SVCADM_BIN} {action} {svc}"))
         }
     }
 }

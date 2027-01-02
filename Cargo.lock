@@ -587,8 +587,10 @@ dependencies = [
  "camino",
  "diff",
  "indoc",
+ "nix 0.32.0",
  "os_types",
  "owo-colors",
+ "serde",
  "thiserror 2.0.21",
 ]
 
@@ -2138,10 +2140,12 @@ dependencies = [
 
 [[package]]
 name = "os_types"
-version = "2.5.0"
+version = "2.6.0"
 dependencies = [
  "anyhow",
+ "camino",
  "ipnet",
+ "nix 0.32.0",
  "serde",
  "serde_json",
  "serde_with",
@@ -2982,6 +2986,7 @@ dependencies = [
  "serde",
  "serde_json",
  "snltest",
+ "tracing-test",
 ]
 
 [[package]]

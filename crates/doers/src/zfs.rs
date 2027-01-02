@@ -43,7 +43,7 @@ pub struct ZfsRemove {
 impl ZfsEnsure {
     pub fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
         let fs = &self.name;
-        if !zfs_exists(fs)? {
+        if !zfs_exists(fs) {
             if self.create_from.is_some() {
                 self.create_filesystem_from_snapshot(opts)
             } else {
@@ -80,7 +80,7 @@ impl ZfsEnsure {
                 tracing::debug!(command = cmd::to_string(&cmd));
 
                 if !opts.noop {
-                    run_cmd!(cmd)
+                    run_cmd!(&mut cmd)
                         .with_context(|| format!("failed to modify ZFS filesystem {fs}"))?;
                 }
 
@@ -116,7 +116,7 @@ impl ZfsEnsure {
         tracing::debug!(command = cmd::to_string(&cmd));
 
         if !opts.noop {
-            run_cmd!(cmd)
+            run_cmd!(&mut cmd)
                 .with_context(|| format!("failed to create ZFS filesystem {}", self.name))?;
         }
 
@@ -127,7 +127,7 @@ impl ZfsEnsure {
         tracing::info!("creating filesystem: {} from snapshot", self.name);
 
         let from_source = self.create_from.as_deref().context("no create-from")?;
-        let archive = FromSource::try_from(from_source)?;
+        let archive = FromSource::from(from_source);
 
         let archive_path = file::local_or_remote(&archive, self.checksum.as_ref(), opts)?;
         let handle = File::open(archive_path.path())?;
@@ -164,7 +164,7 @@ impl ZfsRemove {
     pub fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
         tracing::debug!("zfs: looking for {}", self.name);
 
-        if zfs_exists(&self.name)? {
+        if zfs_exists(&self.name) {
             tracing::info!("removing filesystem: {}", self.name);
             remove_filesystem(&self.name, opts)
         } else {
@@ -207,7 +207,7 @@ fn zfs_state(name: &str) -> anyhow::Result<ZfsProperties> {
     Ok(ret)
 }
 
-pub fn zfs_exists(name: &str) -> anyhow::Result<bool> {
+pub fn zfs_exists(name: &str) -> bool {
     cmd_success!(*ZFS_BIN_PATH, "list", "-Ho", "name", name)
 }
 

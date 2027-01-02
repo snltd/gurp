@@ -1,12 +1,13 @@
-use anyhow::{Context, bail, ensure};
-use common::cmd;
-use common::constants::{DLADM_BIN, ONE_RESOURCE_NO_CHANGE, ONE_RESOURCE_ONE_CHANGE};
+use crate::util::{Action, Drift, Plan, Step, act};
+use anyhow::{Context, ensure};
+use common::constants::DLADM_BIN;
 use common::types::{ApplyOpts, ApplySummary};
 use os_types::{BridgeName, GurpId, LinkName};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::process::Command;
+use util::display;
 
 #[derive(Deserialize, Debug)]
 #[cfg_attr(test, derive(PartialEq))]
@@ -15,25 +16,27 @@ pub struct BridgeEnsure {
     #[serde(rename = "_id")]
     pub id: GurpId,
     pub name: BridgeName,
+    #[serde(default)]
+    pub links: BTreeSet<LinkName>,
     #[serde(flatten)]
-    pub desired_state: BridgeState,
-}
-
-struct RawBridgeState {
-    state: String,
-    links: String,
+    pub props: BridgeProps,
 }
 
 #[derive(Deserialize, Debug, PartialEq)]
 #[serde(rename_all = "kebab-case")]
-pub struct BridgeState {
-    pub links: Option<BTreeSet<LinkName>>,
+pub struct BridgeProps {
     pub protect: String,
     pub priority: u16,
     pub max_age: u8,
     pub hello_time: u8,
     pub forward_delay: u8,
     pub force_protocol: u8,
+}
+
+#[derive(Deserialize, Debug)]
+struct BridgeState {
+    links: BTreeSet<LinkName>,
+    props: BridgeProps,
 }
 
 #[derive(Deserialize, Debug, PartialEq)]
@@ -45,355 +48,359 @@ pub struct BridgeRemove {
 
 impl BridgeEnsure {
     pub fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
-        if bridge_exists(&self.name)? {
-            let current_state = parse_bridge(&describe_bridge(&self.name)?)?;
+        let current_state = query(&self.name)?;
+        act::reconcile(self.plan(current_state.as_ref()), opts)
+    }
 
-            if current_state == self.desired_state {
-                tracing::debug!("state of bridge {} is correct", self.name);
-                Ok(ONE_RESOURCE_NO_CHANGE)
-            } else {
-                self.align_state(&current_state, opts)
+    fn plan(&self, current: Option<&BridgeState>) -> Plan {
+        match current {
+            None => Plan::change(
+                format!("{}: must create", self.name),
+                vec![self.step_create()],
+            ),
+            Some(s) if s.links == self.links && s.props == self.props => {
+                Plan::unchanged(format!("{}: correct", self.name))
             }
-        } else {
-            tracing::info!("creating bridge {}", self.name);
-            self.create_bridge(opts)
+            Some(s) => Plan::change(
+                format!("{}: modify", self.name),
+                vec![
+                    self.step_align_props(&s.props),
+                    self.steps_align_links(&s.links),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
+            ),
         }
     }
 
-    fn create_bridge(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
+    fn step_create(&self) -> Step {
         let mut cmd = Command::new(DLADM_BIN);
         cmd.arg("create-bridge");
-        cmd.args(["-P", &self.desired_state.protect]);
-        cmd.args(["-p", &self.desired_state.priority.to_string()]);
-        cmd.args(["-m", &self.desired_state.max_age.to_string()]);
-        cmd.args(["-h", &self.desired_state.hello_time.to_string()]);
-        cmd.args(["-d", &self.desired_state.forward_delay.to_string()]);
-        cmd.args(["-f", &self.desired_state.force_protocol.to_string()]);
+        cmd.args(["-P", &self.props.protect]);
+        cmd.args(["-p", &self.props.priority.to_string()]);
+        cmd.args(["-m", &self.props.max_age.to_string()]);
+        cmd.args(["-h", &self.props.hello_time.to_string()]);
+        cmd.args(["-d", &self.props.forward_delay.to_string()]);
+        cmd.args(["-f", &self.props.force_protocol.to_string()]);
 
-        if let Some(links) = &self.desired_state.links {
-            for link in links {
-                cmd.args(["-l", &link.to_string()]);
-            }
+        for link in &self.links {
+            cmd.args(["-l", &link.to_string()]);
         }
 
         cmd.arg(&self.name);
-        tracing::debug!(command = cmd::to_string(&cmd));
+        Step::new(format!("{}: creating", self.name), Action::Run(cmd), None)
+    }
 
-        if !opts.noop {
-            run_cmd!(cmd).with_context(|| format!("failed to create bridge {}", self.name))?;
+    fn step_align_props(&self, current_props: &BridgeProps) -> Vec<Step> {
+        let c = current_props;
+        let p = &self.props;
+
+        let mut drift = Drift::default();
+        drift.check("protect", "-P", &c.protect, &p.protect);
+        drift.check("priority", "-p", &c.priority, &p.priority);
+        drift.check("max_age", "-m", &c.max_age, &p.max_age);
+        drift.check("hello_time", "-h", &c.hello_time, &p.hello_time);
+        drift.check("forward_delay", "-d", &c.forward_delay, &p.forward_delay);
+        drift.check("force_protocol", "-f", &c.force_protocol, &p.force_protocol);
+
+        if drift.is_empty() {
+            return Vec::new();
         }
 
-        Ok(ONE_RESOURCE_ONE_CHANGE)
-    }
-
-    fn flag_up<T: std::fmt::Display>(&self, thing: &str, from: T, to: T) {
-        tracing::info!(
-            "bridge {}: changing {}: {} -> {}",
-            self.name,
-            thing,
-            from,
-            to
-        );
-    }
-
-    fn align_properties(&self, current: &BridgeState, opts: &ApplyOpts) -> anyhow::Result<bool> {
-        let desired = &self.desired_state;
-        let mut change = false;
         let mut cmd = Command::new(DLADM_BIN);
-
         cmd.arg("modify-bridge");
+        cmd.args(drift.args());
+        cmd.arg(&self.name);
 
-        if current.protect != desired.protect {
-            self.flag_up("protect", &current.protect, &desired.protect);
-            cmd.args(["-P", &desired.protect]);
-            change = true;
-        }
-
-        if current.priority != desired.priority {
-            self.flag_up("priority", current.priority, desired.priority);
-            cmd.args(["-p", &desired.priority.to_string()]);
-            change = true;
-        }
-
-        if current.max_age != desired.max_age {
-            self.flag_up("max_age", current.max_age, desired.max_age);
-            cmd.args(["-m", &desired.max_age.to_string()]);
-            change = true;
-        }
-
-        if current.hello_time != desired.hello_time {
-            self.flag_up("hello_time", current.hello_time, desired.hello_time);
-            cmd.args(["-h", &desired.hello_time.to_string()]);
-            change = true;
-        }
-
-        if current.forward_delay != desired.forward_delay {
-            self.flag_up(
-                "forward_delay",
-                current.forward_delay,
-                desired.forward_delay,
-            );
-            cmd.args(["-d", &desired.forward_delay.to_string()]);
-            change = true;
-        }
-
-        if current.force_protocol != desired.force_protocol {
-            self.flag_up(
-                "force_protocol",
-                current.force_protocol,
-                desired.force_protocol,
-            );
-            cmd.args(["-f", &desired.force_protocol.to_string()]);
-            change = true;
-        }
-
-        if change {
-            cmd.arg(&self.name);
-            tracing::debug!(command = cmd::to_string(&cmd));
-
-            if !opts.noop {
-                run_cmd!(cmd).with_context(|| format!("failed to modify bridge {}", self.name))?;
-            }
-        }
-        Ok(change)
+        vec![Step::new(
+            format!("{}: modifying ({})", self.name, drift.summary()),
+            Action::Run(cmd),
+            None,
+        )]
     }
 
-    fn align_state(&self, current: &BridgeState, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
-        let no_links = BTreeSet::new();
+    fn steps_align_links(&self, current_links: &BTreeSet<LinkName>) -> Vec<Step> {
+        let mut ret = Vec::new();
 
-        let mut change = align_links(
-            &self.name,
-            self.desired_state.links.as_ref().unwrap_or(&no_links),
-            current.links.as_ref().unwrap_or(&no_links),
-            opts,
-        )?;
-
-        if self.align_properties(current, opts)? {
-            change = true;
+        if &self.links == current_links {
+            return ret;
         }
 
-        if change {
-            Ok(ONE_RESOURCE_ONE_CHANGE)
-        } else {
-            Ok(ONE_RESOURCE_NO_CHANGE)
+        let add_links: Vec<_> = self.links.difference(current_links).cloned().collect();
+        let remove_links: Vec<_> = current_links.difference(&self.links).cloned().collect();
+
+        if !add_links.is_empty() {
+            ret.push(self.link_align_step("add", add_links));
         }
+
+        if !remove_links.is_empty() {
+            ret.push(self.link_align_step("remove", remove_links));
+        }
+
+        ret
     }
+
+    fn link_align_step(&self, action: &str, delta: Vec<LinkName>) -> Step {
+        let mut cmd = Command::new(DLADM_BIN);
+        cmd.arg(format!("{action}-bridge"));
+
+        for link_name in &delta {
+            cmd.args(["-l", &link_name.to_string()]);
+        }
+
+        cmd.arg(self.name.to_string());
+
+        Step::new(
+            format!(
+                "{}: {action} bridge links ({})",
+                self.name,
+                display::join_display(delta, ", ")
+            ),
+            Action::Run(cmd),
+            None,
+        )
+    }
+}
+
+fn query(name: &BridgeName) -> anyhow::Result<Option<BridgeState>> {
+    if !exists(name) {
+        return Ok(None);
+    }
+
+    let raw_info = raw_bridge_info(name)?;
+    let raw_links = raw_link_info(name)?;
+    let links = links(&raw_links);
+    let props = props(&raw_info)?;
+
+    Ok(Some(BridgeState { links, props }))
 }
 
 impl BridgeRemove {
     pub fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
-        if bridge_exists(&self.name)? {
-            tracing::info!("removing bridge {}", self.name);
-            self.flush_links(opts)?;
-            self.delete_bridge(opts)
-        } else {
-            tracing::debug!("bridge {} does not exist", self.name);
-            Ok(ONE_RESOURCE_NO_CHANGE)
+        let current_state = query(&self.name)?;
+        act::reconcile(self.plan(current_state.as_ref()), opts)
+    }
+
+    fn plan(&self, current: Option<&BridgeState>) -> Plan {
+        match current {
+            Some(s) => {
+                let steps = if s.links.is_empty() {
+                    vec![self.remove_bridge_step()]
+                } else {
+                    vec![self.flush_link_step(&s.links), self.remove_bridge_step()]
+                };
+
+                Plan::change(format!("{}: remove", self.name), steps)
+            }
+            None => Plan::unchanged(format!("{}: does not exist", self.name)),
         }
     }
 
-    // We have to remove any links attached to the bridge before we can delete it
-    fn flush_links(&self, opts: &ApplyOpts) -> anyhow::Result<()> {
-        let no_links = BTreeSet::new();
+    fn flush_link_step(&self, links: &BTreeSet<LinkName>) -> Step {
+        // We have to remove any links attached to the bridge before we can delete it
+        let mut cmd = Command::new(DLADM_BIN);
+        cmd.arg("remove-bridge");
 
-        let current_state = parse_bridge(&describe_bridge(&self.name)?)?;
-
-        align_links(
-            &self.name,
-            &no_links,
-            current_state.links.as_ref().unwrap_or(&no_links),
-            opts,
-        )?;
-
-        Ok(())
-    }
-
-    fn delete_bridge(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
-        let mut cmd = cmd!(DLADM_BIN, "delete-bridge", &self.name.to_string());
-
-        if !opts.noop {
-            run_cmd!(cmd).with_context(|| format!("failed to delete bridge: {}", self.name))?;
+        for l in links {
+            cmd.args(["-l", &l.to_string()]);
         }
 
-        Ok(ONE_RESOURCE_ONE_CHANGE)
+        cmd.arg(&self.name);
+        Step::new(
+            format!("{}: detaching links", self.name),
+            Action::Run(cmd),
+            None,
+        )
+    }
+
+    fn remove_bridge_step(&self) -> Step {
+        Step::new(
+            format!("{}: deleting", self.name),
+            Action::Run(cmd!(DLADM_BIN, "delete-bridge", &self.name.to_string())),
+            None,
+        )
     }
 }
 
-fn modify_links(
-    name: &BridgeName,
-    action: &str,
-    links: Vec<&LinkName>,
-    opts: &ApplyOpts,
-) -> anyhow::Result<()> {
-    let mut message = match action {
-        "add-bridge" => format!("Adding link(s) to bridge {}: ", name),
-        "remove-bridge" => format!("Removing link(s) from bridge {}: ", name),
-        _ => bail!("unknown modify-links action"),
-    };
-
-    let mut cmd = Command::new(DLADM_BIN);
-    cmd.arg(action);
-
-    for link in links {
-        cmd.args(["-l", &link.to_string()]);
-        message.push_str(&format!("{link} "));
-    }
-
-    cmd.arg(name);
-    tracing::info!(message);
-    tracing::debug!(command = cmd::to_string(&cmd));
-
-    if !opts.noop {
-        run_cmd!(cmd).with_context(|| format!("failed to modify bridge {name}"))?;
-    }
-
-    Ok(())
-}
-
-fn describe_bridge(name: &BridgeName) -> anyhow::Result<RawBridgeState> {
-    let state = cmd_output!(
+fn exists(bridge: &BridgeName) -> bool {
+    cmd_success!(
         DLADM_BIN,
         "show-bridge",
-        "-p",
-        "-o",
+        "-po",
+        "bridge",
+        bridge.to_string()
+    )
+}
+
+fn raw_bridge_info(name: &BridgeName) -> anyhow::Result<String> {
+    cmd_output!(
+        DLADM_BIN,
+        "show-bridge",
+        "-po",
         "protect,priority,bhellotime,bfwddelay,forceproto,bmaxage",
         name
     )
-    .with_context(|| format!("failed to get state of bridge {name}"))?;
-
-    let links = cmd_output!(DLADM_BIN, "show-bridge", "-l", "-p", "-o", "link", name)
-        .with_context(|| format!("failed to find links for bridge {name}"))?;
-
-    Ok(RawBridgeState { state, links })
 }
 
-fn align_links(
-    bridge_name: &BridgeName,
-    desired_links: &BTreeSet<LinkName>,
-    current_links: &BTreeSet<LinkName>,
-    opts: &ApplyOpts,
-) -> anyhow::Result<bool> {
-    let mut change = false;
-
-    let add_links: Vec<_> = desired_links.difference(current_links).collect();
-    let remove_links: Vec<_> = current_links.difference(desired_links).collect();
-
-    if !add_links.is_empty() {
-        modify_links(bridge_name, "add-bridge", add_links, opts)?;
-        change = true;
-    }
-
-    if !remove_links.is_empty() {
-        modify_links(bridge_name, "remove-bridge", remove_links, opts)?;
-        change = true;
-    }
-
-    Ok(change)
-}
-
-fn parse_bridge(raw: &RawBridgeState) -> anyhow::Result<BridgeState> {
-    let state_chunks: Vec<_> = raw.state.split(":").collect();
+fn props(raw_bridge_info: &str) -> anyhow::Result<BridgeProps> {
+    let chunks: Vec<_> = raw_bridge_info.split(":").collect();
 
     ensure!(
-        state_chunks.len() == 6,
+        chunks.len() == 6,
         "cannot parse bridge state: {}",
-        raw.state
+        raw_bridge_info
     );
 
-    let links = if raw.links.is_empty() {
-        None
-    } else {
-        let lines = raw
-            .links
-            .lines()
-            .map(LinkName::new)
-            .collect::<anyhow::Result<BTreeSet<LinkName>>>()?;
-        Some(lines)
-    };
-
-    Ok(BridgeState {
-        protect: state_chunks[0].to_owned(),
-        priority: state_chunks[1].parse::<u16>()?,
-        hello_time: state_chunks[2].parse::<u8>()?,
-        forward_delay: state_chunks[3].parse::<u8>()?,
-        force_protocol: state_chunks[4].parse::<u8>()?,
-        max_age: state_chunks[5].parse::<u8>()?,
-        links,
+    Ok(BridgeProps {
+        protect: chunks[0].to_owned(),
+        priority: chunks[1]
+            .parse::<u16>()
+            .with_context(|| format!("invalid priority: {}", chunks[1]))?,
+        hello_time: chunks[2]
+            .parse::<u8>()
+            .with_context(|| format!("invalid hello_time: {}", chunks[2]))?,
+        forward_delay: chunks[3]
+            .parse::<u8>()
+            .with_context(|| format!("invalid forward_delay: {}", chunks[3]))?,
+        force_protocol: chunks[4]
+            .parse::<u8>()
+            .with_context(|| format!("invalid force_protocol: {}", chunks[4]))?,
+        max_age: chunks[5]
+            .parse::<u8>()
+            .with_context(|| format!("invalid max_age: {}", chunks[5]))?,
     })
 }
 
-fn bridge_exists(bridge: &BridgeName) -> anyhow::Result<bool> {
-    let raw = cmd_output!(DLADM_BIN, "show-bridge", "-p")
-        .with_context(|| format!("failed to check if bridge {bridge} exists"))?;
+fn raw_link_info(name: &BridgeName) -> anyhow::Result<String> {
+    cmd_output!(DLADM_BIN, "show-bridge", "-lpo", "link", name)
+}
 
-    Ok(raw.lines().any(|l| l.starts_with(&format!("{bridge}:"))))
+fn links(raw_link_info: &str) -> BTreeSet<LinkName> {
+    raw_link_info
+        .lines()
+        .filter_map(|l| LinkName::new(l).ok())
+        .collect()
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
-    use pretty_assertions::assert_eq;
-    use tester::deserialized_example;
+    use crate::util::spec_helper::DoerTest;
+
+    const QUERY_EXISTS: &str = "/usr/sbin/dladm show-bridge -po bridge example";
+    const QUERY_PROPS: &str = "/usr/sbin/dladm show-bridge -po protect,priority,bhellotime,bfwddelay,forceproto,bmaxage example";
+    const QUERY_LINKS: &str = "/usr/sbin/dladm show-bridge -lpo link example";
 
     #[test]
-    fn test_deserialize_ensure_basic_bridge() {
-        assert_eq!(
-            BridgeEnsure {
-                name: BridgeName::new("basic").unwrap(),
-                id: GurpId::new("/NO-ROLE/bridge/basic").unwrap(),
-                desired_state: BridgeState {
-                    protect: "stp".to_owned(),
-                    priority: 32768,
-                    hello_time: 2,
-                    forward_delay: 15,
-                    force_protocol: 3,
-                    max_age: 20,
-                    links: None,
-                },
-            },
-            deserialized_example("bridge/ensure-basic-bridge.janet")
-        );
+    fn ensure_when_basic_bridge_does_not_exist() {
+        DoerTest::example("bridge/ensure-basic-bridge.janet")
+            .query_fails(QUERY_EXISTS)
+            .runs("/usr/sbin/dladm create-bridge -P stp -p 32768 -m 20 -h 2 -d 15 -f 3 example")
+            .logs("example: must create")
+            .assert::<BridgeEnsure>();
     }
 
     #[test]
-    fn test_deserialize_ensure_bridge_with_links_and_props() {
-        assert_eq!(
-            BridgeEnsure {
-                name: BridgeName::new("with_links").unwrap(),
-                id: GurpId::new("/NO-ROLE/bridge/with_links").unwrap(),
-                desired_state: BridgeState {
-                    protect: "stp".to_owned(),
-                    priority: 4096,
-                    hello_time: 2,
-                    forward_delay: 15,
-                    force_protocol: 3,
-                    max_age: 27,
-                    links: Some(BTreeSet::from([
-                        LinkName::new("stub1").unwrap(),
-                        LinkName::new("stub2").unwrap(),
-                    ]))
-                },
-            },
-            deserialized_example("bridge/ensure-bridge-with-links-and-props.janet")
-        );
+    fn ensure_when_bridge_with_links_and_props_does_not_exist() {
+        DoerTest::example("bridge/ensure-bridge-with-links-and-props.janet")
+            .query_fails(QUERY_EXISTS)
+    .runs(
+                "/usr/sbin/dladm create-bridge -P stp -p 4096 -m 27 -h 2 -d 15 -f 3 -l stub1 -l stub2 example")
+            .logs("example: must create")
+            .assert::<BridgeEnsure>();
     }
 
     #[test]
-    fn test_deserialize_remove_bridge() {
-        assert_eq!(
-            BridgeRemove {
-                name: BridgeName::new("unwanted").unwrap(),
-                id: GurpId::new("/NO-ROLE/bridge/unwanted").unwrap(),
-            },
-            deserialized_example("bridge/remove-bridge.janet")
-        );
+    fn ensure_when_bridge_with_links_and_props_exists_and_is_correct() {
+        DoerTest::example("bridge/ensure-bridge-with-links-and-props.janet")
+            .query(QUERY_EXISTS, "example")
+            .query(QUERY_PROPS, "stp:4096:2:15:3:27")
+            .query(QUERY_LINKS, "stub1\nstub2")
+            .logs("example: correct")
+            .no_change()
+            .assert::<BridgeEnsure>();
     }
 
     #[test]
-    fn test_parse_bridge() {
+    fn ensure_when_bridge_with_links_and_props_exists_but_props_are_wrong() {
+        DoerTest::example("bridge/ensure-bridge-with-links-and-props.janet")
+            .query(QUERY_EXISTS, "example")
+            .query(QUERY_PROPS, "stp:8192:2:25:6:27")
+            .query(QUERY_LINKS, "stub1\nstub2")
+            .logs("example: modify")
+            .logs("example: modifying (priority: 8192 -> 4096, forward_delay: 25 -> 15, force_protocol: 6 -> 3)")
+            .runs("/usr/sbin/dladm modify-bridge -p 4096 -d 15 -f 3 example")
+            .assert::<BridgeEnsure>();
+    }
+
+    #[test]
+    fn ensure_when_bridge_with_links_and_props_exists_but_links_and_priority_are_wrong() {
+        DoerTest::example("bridge/ensure-bridge-with-links-and-props.janet")
+            .query(QUERY_EXISTS, "example")
+            .query(QUERY_PROPS, "stp:1024:2:15:3:27")
+            .query(QUERY_LINKS, "stub1\nstub3")
+            .logs("example: modify")
+            .logs("example: modifying (priority: 1024 -> 4096)")
+            .logs("example: add bridge links (stub2)")
+            .logs("example: remove bridge links (stub3)")
+            .runs("/usr/sbin/dladm modify-bridge -p 4096 example")
+            .runs("/usr/sbin/dladm add-bridge -l stub2 example")
+            .runs("/usr/sbin/dladm remove-bridge -l stub3 example")
+            .assert::<BridgeEnsure>();
+    }
+
+    #[test]
+    fn remove_when_bridge_does_not_exist() {
+        DoerTest::example("bridge/remove-bridge.janet")
+            .query_fails(QUERY_EXISTS)
+            .logs("example: does not exist")
+            .no_change()
+            .assert::<BridgeRemove>();
+    }
+
+    #[test]
+    fn remove_when_bridge_exists_and_has_no_links() {
+        DoerTest::example("bridge/remove-bridge.janet")
+            .query(QUERY_EXISTS, "example")
+            .query(QUERY_LINKS, "")
+            .query(QUERY_PROPS, "stp:4096:2:15:3:27")
+            .logs("example: remove")
+            .logs("example: deleting")
+            .runs("/usr/sbin/dladm delete-bridge example")
+            .assert::<BridgeRemove>();
+    }
+
+    #[test]
+    fn remove_when_bridge_exists_and_has_links() {
+        DoerTest::example("bridge/remove-bridge.janet")
+            .query(QUERY_EXISTS, "example")
+            .query(QUERY_PROPS, "stp:4096:2:15:3:27")
+            .query(QUERY_LINKS, "stub1\nstub2")
+            .logs("example: remove")
+            .logs("example: detaching links")
+            .logs("example: deleting")
+            .runs("/usr/sbin/dladm remove-bridge -l stub1 -l stub2 example")
+            .runs("/usr/sbin/dladm delete-bridge example")
+            .assert::<BridgeRemove>();
+    }
+
+    #[test]
+    fn remove_when_bridge_exists_noop() {
+        DoerTest::example("bridge/remove-bridge.janet")
+            .query(QUERY_EXISTS, "example")
+            .query(QUERY_PROPS, "stp:4096:2:15:3:27")
+            .query(QUERY_LINKS, "")
+            .logs("example: remove")
+            .logs("example: deleting [noop]")
+            .noop()
+            .assert::<BridgeRemove>();
+    }
+
+    #[test]
+    fn props_are_extracted_correctly() {
         assert_eq!(
-            BridgeState {
-                links: None,
+            BridgeProps {
                 protect: "stp".to_owned(),
                 priority: 4096,
                 hello_time: 2,
@@ -401,31 +408,32 @@ mod test {
                 force_protocol: 3,
                 max_age: 20,
             },
-            parse_bridge(&RawBridgeState {
-                state: "stp:4096:2:16:3:20".to_owned(),
-                links: String::new(),
-            })
-            .unwrap()
+            props("stp:4096:2:16:3:20").unwrap()
         );
 
         assert_eq!(
-            BridgeState {
+            BridgeProps {
                 protect: "stp".to_owned(),
                 priority: 32768,
                 hello_time: 2,
                 forward_delay: 15,
                 force_protocol: 3,
                 max_age: 20,
-                links: Some(BTreeSet::from([
-                    LinkName::new("stub0").unwrap(),
-                    LinkName::new("stub2").unwrap(),
-                ]))
             },
-            parse_bridge(&RawBridgeState {
-                state: "stp:32768:2:15:3:20".to_owned(),
-                links: "stub0\nstub2".to_owned(),
-            })
-            .unwrap()
+            props("stp:32768:2:15:3:20").unwrap()
+        );
+    }
+
+    #[test]
+    fn links_are_extracted_correctly() {
+        assert_eq!(BTreeSet::new(), links(""));
+
+        assert_eq!(
+            BTreeSet::from([
+                LinkName::new("stub0").unwrap(),
+                LinkName::new("stub2").unwrap(),
+            ]),
+            links("stub0\nstub2")
         );
     }
 }

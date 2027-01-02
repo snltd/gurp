@@ -92,7 +92,7 @@ fn local_cached_path(url: &Url) -> anyhow::Result<Utf8PathBuf> {
 
 // For ZFS images
 fn zst_to_zvol(raw_img_path: &Utf8Path, zvol: &str) -> anyhow::Result<()> {
-    if zfs::zfs_exists(zvol)? {
+    if zfs::zfs_exists(zvol) {
         tracing::info!("ZFS volume {zvol} exists: removing");
         zfs::remove_filesystem(zvol, &ApplyOpts::default())?;
     }

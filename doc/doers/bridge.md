@@ -42,12 +42,12 @@ None
 
 
 ```janet
-(bridge/ensure "basic")
+(bridge/ensure "example")
 ```
 
 
 ```janet
-(bridge/ensure "with_links"
+(bridge/ensure "example"
                :links ["stub1" "stub2"]
                :priority 4096
                :max-age 27)
@@ -55,5 +55,5 @@ None
 
 
 ```janet
-(bridge/remove "unwanted")
+(bridge/remove "example")
 ```

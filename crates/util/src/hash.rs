@@ -11,7 +11,7 @@ use url::Url;
 
 pub const INTERNAL_HASHER: &HashAlgorithm = &HashAlgorithm::Blake3;
 
-#[derive(PartialEq, Deserialize, Debug)]
+#[derive(PartialEq, Deserialize, Debug, Clone)]
 #[serde(rename_all = "lowercase")]
 pub enum HashAlgorithm {
     Blake3,

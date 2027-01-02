@@ -1,10 +1,10 @@
-use crate::types::ApplyResult;
 use anyhow::{Context, ensure};
 use camino::Utf8PathBuf;
 use common::cmd;
 use common::constants::{
     GEM_BIN, GEM_BIN_DIR, NO_RESOURCES_TO_CHANGE, ONE_RESOURCE_NO_CHANGE, ONE_RESOURCE_ONE_CHANGE,
 };
+use common::types::ApplyResult;
 use common::types::{ApplyOpts, ApplySummary, ChangedIds};
 use os_types::GurpId;
 use serde::Deserialize;
@@ -117,7 +117,7 @@ pub fn collect_and_ensure(gem_list: &EnsureList, opts: &ApplyOpts) -> ApplyResul
         tracing::debug!(command = cmd::to_string(&cmd));
 
         if !opts.noop {
-            run_cmd!(cmd).context("failed to run gem install")?;
+            run_cmd!(&mut cmd).context("failed to run gem install")?;
         }
     }
 
@@ -177,7 +177,7 @@ pub fn collect_and_remove(gem_list: &RemoveList, opts: &ApplyOpts) -> ApplyResul
         tracing::debug!(command = cmd::to_string(&cmd));
 
         if !opts.noop {
-            let _ = run_cmd!(cmd).context("failed to run gem uninstall")?;
+            let _ = run_cmd!(&mut cmd).context("failed to run gem uninstall")?;
         }
     }
 
@@ -276,7 +276,7 @@ fn install_specific(
     tracing::debug!(command = cmd::to_string(&cmd));
 
     if !opts.noop {
-        run_cmd!(cmd).context("failed to install specific gem")?;
+        run_cmd!(&mut cmd).context("failed to install specific gem")?;
     }
 
     Ok(ONE_RESOURCE_ONE_CHANGE)

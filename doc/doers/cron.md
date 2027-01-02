@@ -5,7 +5,7 @@ Manage cron jobs. Crontab entries are prefixed with a machine-generated string.
 
 ### Resource Name
 
-Convenient name for job. [`:string`]
+Convenient name for job. Used to derive a job label if one is not            supplied. [`:string`]
 
 ## cron/ensure
 
@@ -14,13 +14,13 @@ Convenient name for job. [`:string`]
 
 |  key  |  type  |  description  |  default  |
 |-------|--------|---------------|-----------|
-| `:command` | `string` | Command which runs. |  |
-| `:day-of-month` | `string number` | Day(s) of month on which job runs. | `"*"` |
-| `:day-of-week` | `string number` | Numeric day(s) on which job runs. 0=Sunday. | `"*"` |
-| `:hour` | `string number` | Hour(s) at which job runs. | `"*"` |
-| `:minute` | `string number` | Minute(s) job runs at. Accepts divisions and ranges. | `"*"` |
-| `:month-of-year` | `string number` | Month(s) in which job runs. | `"*"` |
-| `:user` | `string` | Username which runs job. Must already exist. | `"root"` |
+| `:command` | `string` | Command which runs.. |  |
+| `:day-of-month` | `string number` | Day(s) of month on which job runs.. | `"*"` |
+| `:day-of-week` | `string number` | Numeric day(s) on which job runs. 0=Sunday.. | `"*"` |
+| `:hour` | `string number` | Hour(s) at which job runs.. | `"*"` |
+| `:minute` | `string number` | Minute(s) job runs at. Accepts divisions and ranges.. | `"*"` |
+| `:month-of-year` | `string number` | Month(s) in which job runs.. | `"*"` |
+| `:user` | `string` | Username which runs job. Must already exist.. | `"root"` |
 
 ### Optional Properties
 
@@ -33,7 +33,7 @@ None
 
 |  key  |  type  |  description  |  default  |
 |-------|--------|---------------|-----------|
-| `:user` | `string` | Username which runs job. Must exist. | `"root"` |
+| `:user` | `string` | Username which runs job.. | `"root"` |
 
 ### Optional Properties
 
@@ -52,24 +52,17 @@ None
 
 
 ```janet
-(cron/ensure "lots-of-values"
+(cron/ensure "example"
              :minute 6
              :hour 4
-             :day-of-month "*"
              :day-of-week 5
-             :label "print-cron-job"
+             :label "print-job"
              :user "lp"
-             :command (argcat "/bin/thing" "arg1" "arg2" "arg3"))
+             :command (argcat "/bin/print-thing" "arg1" "arg2" "arg3"))
 ```
 
 
 ```janet
-(cron/ensure "root-cron-job"
-             :minute 6
-             :command (argcat "/bin/thing" "arg1" "arg2" "arg3"))
-```
-
-
-```janet
-(cron/remove "that-old-cron-job")
+(cron/remove "print-job"
+             :user "lp")
 ```

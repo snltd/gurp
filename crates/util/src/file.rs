@@ -55,24 +55,35 @@ impl std::fmt::Display for NameOrId {
     }
 }
 
-/// FromSource handles those :from properties which can be a value or a URL.
+impl NameOrId {
+    /// Only succeeds for numeric IDs. No lookup.
+    pub fn as_id(&self) -> Option<u32> {
+        match self {
+            NameOrId::Id(id) => Some(*id),
+            NameOrId::Name(_) => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(try_from = "&str")]
+#[serde(from = "String")]
 pub enum FromSource {
-    // If we're in client/server mode, the front-end will have rewritten a file to a URL
     Url(Url),
     Path(Utf8PathBuf),
 }
 
-impl TryFrom<&str> for FromSource {
-    type Error = anyhow::Error;
-
-    fn try_from(value: &str) -> anyhow::Result<Self> {
-        if let Ok(url) = Url::parse(value) {
-            Ok(FromSource::Url(url))
-        } else {
-            Ok(FromSource::Path(Utf8PathBuf::from(value)))
+impl From<&str> for FromSource {
+    fn from(value: &str) -> Self {
+        match Url::parse(value) {
+            Ok(url) => FromSource::Url(url),
+            Err(_) => FromSource::Path(Utf8PathBuf::from(value)),
         }
+    }
+}
+
+impl From<String> for FromSource {
+    fn from(value: String) -> Self {
+        value.as_str().into()
     }
 }
 
@@ -137,7 +148,7 @@ pub fn ensure_metadata(
         return Ok(false);
     }
 
-    let metadata = metadata(path)?;
+    let metadata = stat_metadata(path)?;
     let new_uid = new_uid(md.owner, &metadata)?;
     let new_gid = new_gid(md.group, &metadata)?;
     let mut changed = false;
@@ -170,7 +181,7 @@ pub fn ensure_metadata(
     Ok(changed)
 }
 
-pub fn metadata(path: &Utf8Path) -> anyhow::Result<FileStat> {
+pub fn stat_metadata(path: &Utf8Path) -> anyhow::Result<FileStat> {
     let metadata = stat::stat(path.as_std_path())
         .with_context(|| format!("failed to get metadata for {path}"))?;
 

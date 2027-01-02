@@ -50,11 +50,11 @@ impl PublisherEnsure {
 
         if !opts.noop {
             for mut cmd in origin_cmds {
-                run_cmd!(cmd)?;
+                run_cmd!(&mut cmd)?;
             }
 
             for mut cmd in mirror_cmds {
-                run_cmd!(cmd)?;
+                run_cmd!(&mut cmd)?;
             }
         }
 
