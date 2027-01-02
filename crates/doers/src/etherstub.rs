@@ -1,4 +1,4 @@
-use crate::util::{Action, Plan, Step, plan};
+use crate::util::{Action, Plan, Step, act};
 use anyhow::Context;
 use common::constants::DLADM_BIN;
 use common::types::{ApplyOpts, ApplySummary};
@@ -24,7 +24,7 @@ pub struct EtherstubRemove {
 
 impl EtherstubEnsure {
     pub fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
-        plan::reconcile(self.plan(exists(&self.name)?), opts)
+        act::reconcile(self.plan(exists(&self.name)?), opts)
     }
 
     fn plan(&self, exists: bool) -> Plan {
@@ -46,7 +46,7 @@ impl EtherstubEnsure {
 impl EtherstubRemove {
     pub fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
         let plan = self.plan(exists(&self.name)?);
-        plan::reconcile(plan, opts)
+        act::reconcile(plan, opts)
     }
 
     fn plan(&self, exists: bool) -> Plan {

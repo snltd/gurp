@@ -1,4 +1,4 @@
-use crate::util::{Action, Drift, Plan, Step, plan};
+use crate::util::{Action, Drift, Plan, Step, act};
 use anyhow::{Context, ensure};
 use common::constants::DLADM_BIN;
 use common::types::{ApplyOpts, ApplySummary};
@@ -49,7 +49,7 @@ pub struct BridgeRemove {
 impl BridgeEnsure {
     pub fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
         let current_state = query(&self.name)?;
-        plan::reconcile(self.plan(current_state.as_ref()), opts)
+        act::reconcile(self.plan(current_state.as_ref()), opts)
     }
 
     fn plan(&self, current: Option<&BridgeState>) -> Plan {
@@ -179,7 +179,7 @@ fn query(name: &BridgeName) -> anyhow::Result<Option<BridgeState>> {
 impl BridgeRemove {
     pub fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
         let current_state = query(&self.name)?;
-        plan::reconcile(self.plan(current_state.as_ref()), opts)
+        act::reconcile(self.plan(current_state.as_ref()), opts)
     }
 
     fn plan(&self, current: Option<&BridgeState>) -> Plan {

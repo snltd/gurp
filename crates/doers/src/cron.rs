@@ -1,4 +1,4 @@
-use crate::util::{Action, Detail, Plan, Step, plan};
+use crate::util::{Action, Detail, Plan, Step, act};
 use anyhow::bail;
 use common::constants::CRONTAB_BIN;
 use common::types::{ApplyOpts, ApplySummary};
@@ -62,7 +62,7 @@ pub struct CronRemove {
 impl CronEnsure {
     pub fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
         let current_crontab = query(&self.user)?;
-        plan::reconcile(self.plan(&current_crontab), opts)
+        act::reconcile(self.plan(&current_crontab), opts)
     }
 
     fn plan(&self, current_crontab: &str) -> Plan {
@@ -90,7 +90,7 @@ impl CronEnsure {
 impl CronRemove {
     pub fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
         let current_crontab = query(&self.user)?;
-        plan::reconcile(self.plan(&current_crontab), opts)
+        act::reconcile(self.plan(&current_crontab), opts)
     }
 
     fn plan(&self, current_crontab: &str) -> Plan {

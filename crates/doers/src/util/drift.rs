@@ -2,8 +2,9 @@ use std::fmt::Display;
 
 #[derive(Default)]
 pub struct Drift {
-    descs: Vec<String>,
-    args: Vec<String>,
+    descs: Vec<String>, // display of what will happen
+    args: Vec<String>,  // flags when we're checking CLI opts
+                        // props: Vec<String>, // prop names when we're checking properties
 }
 
 impl Drift {
@@ -35,6 +36,14 @@ impl Drift {
         }
     }
 
+    // Only builds the display string: assumes the caller will take care of the actual alignment
+    // pub fn check_prop<T: PartialEq + Display>(&mut self, name: &str, current: T, want: T) {
+    //     if current != want {
+    //         self.props.push(name.to_owned());
+    //         self.descs.push(format!("{name}: {current} -> {want}"));
+    //     }
+    // }
+
     pub fn is_empty(&self) -> bool {
         self.descs.is_empty()
     }
@@ -46,4 +55,8 @@ impl Drift {
     pub fn args(&self) -> &[String] {
         &self.args
     }
+
+    // pub fn drifted_prop(&self, name: &str) -> bool {
+    //     self.props.contains(&name.to_owned())
+    // }
 }

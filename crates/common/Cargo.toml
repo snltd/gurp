@@ -7,8 +7,10 @@ edition = "2024"
 anyhow = "1.0.98"
 camino = { version = "1.1.9", features = ["serde1"] }
 diff = "0.1.13"
+nix = "0.32.0"
 os_types = { path = "../os_types" }
 owo-colors = "4.3.0"
+serde = { version = "1", features = ["derive"] }
 thiserror = "2.0.18"
 
 [dev-dependencies]

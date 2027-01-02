@@ -1,4 +1,4 @@
-use crate::util::{Action, Drift, Plan, Step, plan};
+use crate::util::{Action, Drift, Plan, Step, act};
 use anyhow::Context;
 use common::constants::DLADM_BIN;
 use common::types::{ApplyOpts, ApplySummary};
@@ -46,7 +46,7 @@ pub struct AggrRemove {
 impl AggrEnsure {
     pub fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
         let current_state = self.query()?;
-        plan::reconcile(self.plan(current_state.as_ref()), opts)
+        act::reconcile(self.plan(current_state.as_ref()), opts)
     }
 
     fn query(&self) -> anyhow::Result<Option<AggrState>> {
@@ -149,7 +149,7 @@ impl AggrEnsure {
 impl AggrRemove {
     pub fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
         let plan = self.plan(exists(&self.name));
-        plan::reconcile(plan, opts)
+        act::reconcile(plan, opts)
     }
 
     fn plan(&self, exists: bool) -> Plan {

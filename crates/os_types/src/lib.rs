@@ -13,3 +13,4 @@ pub mod flowaddr;
 pub mod gurp_id;
 pub mod link_name;
 pub mod mac_address;
+pub mod metadata;

@@ -17,7 +17,7 @@ pub(crate) fn update_gurp(update_from: &str, opts: &ApplyOpts) -> anyhow::Result
 
     let gurp_path = info::gurp_path()?;
     let gurp_hash = hash::of_file(&gurp_path, INTERNAL_HASHER)?;
-    let metadata = file::metadata(&gurp_path)?;
+    let metadata = file::stat_metadata(&gurp_path)?;
 
     if update_from == "SERVER" {
         let server = match opts.client.server.as_deref() {

@@ -1,10 +1,7 @@
-use crate::util::apply::Apply;
-use anyhow::Context;
-use common::constants::{ONE_RESOURCE_NO_CHANGE, ONE_RESOURCE_ONE_CHANGE};
-use common::types::{ApplyOpts, ApplySummary};
-use common::{cmd, info};
-use os_types::GurpId;
+use crate::util::helpers::Perms;
+use camino::{Utf8Path, Utf8PathBuf};
 use std::process::Command;
+use util::checksum::Checksum;
 
 pub(crate) struct Plan {
     /// What was found when looking at the system, logged at debug so we can say "nothing to do"
@@ -28,12 +25,36 @@ impl Plan {
     }
 }
 
+#[derive(Debug)]
+pub struct PermPlan {
+    pub current: Option<Perms>,
+    pub desired: Perms,
+}
+
 pub(crate) enum Action {
     Run(Command),
-    RunWithStdin { cmd: Command, to_stdin: Vec<u8> },
+    RunWithStdin {
+        cmd: Command,
+        to_stdin: Vec<u8>,
+    },
+    CreateDir(Utf8PathBuf),
+    UnpackArchive {
+        target_dir: Utf8PathBuf,
+        archive: String,
+        checksum: Option<Checksum>,
+    },
+    RemoveDir(Utf8PathBuf),
     // WriteFile { path: Utf8PathBuf, contents: Vec<u8>, mode: Option<u32> },
-    // CreateDir { path: Utf8PathBuf, mode: Option<u32> },
-    // Remove { path: Utf8PathBuf },
+    // RemoveFile(Utf8PathBuf),
+    SetOwnerAndGroup {
+        path: Utf8PathBuf,
+        owner: u32,
+        group: u32,
+    },
+    SetMode {
+        path: Utf8PathBuf,
+        mode: u32,
+    },
 }
 
 pub(crate) struct Detail {
@@ -49,6 +70,7 @@ pub(crate) struct Step {
 }
 
 impl Step {
+    /// Create a step containing a descrtipion, an action, and an optional detail
     pub(crate) fn new(desc: impl Into<String>, action: Action, detail: Option<Detail>) -> Self {
         Self {
             action,
@@ -58,98 +80,79 @@ impl Step {
     }
 }
 
-pub(crate) trait Planned {
-    type Extant;
-    fn id(&self) -> &GurpId;
-    fn query(&self) -> anyhow::Result<Self::Extant>;
-    fn plan(&self, extant: &Self::Extant) -> Plan;
-}
-
-impl<T: Planned> Apply for T {
-    fn id(&self) -> &GurpId {
-        Planned::id(self)
-    }
-
-    fn apply(&self, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
-        crate::util::plan::reconcile(self.plan(&self.query()?), opts)
-    }
-}
-
-pub fn run_with_stdin(cmd: &mut Command, stdin: &[u8]) -> anyhow::Result<String> {
-    let output = macros::runner::exec_with_stdin(cmd, stdin)
-        .with_context(|| format!("cannot run {}", common::cmd::to_string(cmd)))?;
-
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-    } else {
-        anyhow::bail!(macros::runner::log_error(cmd, output))
-    }
-}
-
-pub(crate) fn reconcile(plan: Plan, opts: &ApplyOpts) -> anyhow::Result<ApplySummary> {
-    if plan.steps.is_empty() {
-        tracing::debug!("{}", plan.finding);
-        return Ok(ONE_RESOURCE_NO_CHANGE);
-    }
-
-    tracing::info!("{}", plan.finding);
-
-    for Step {
-        desc,
-        action,
-        detail,
-    } in plan.steps
-    {
-        if opts.noop {
-            tracing::info!("{} [noop]", desc);
+pub(crate) fn plan_perms(path: &Utf8Path, perms: &PermPlan) -> Plan {
+    if let Some(current) = &perms.current {
+        if *current == perms.desired {
+            Plan::unchanged("{}: correct perms and owners")
         } else {
-            tracing::info!("{}", desc);
-        }
+            let mut steps = Vec::new();
 
-        if let Some(detail) = detail {
-            if opts.output.dump_configs {
-                info::dump_config(&detail.config, detail.description.as_deref(), &opts.output);
+            if current.mode != perms.desired.mode {
+                steps.push(Step::new(
+                    format!("{}: correct mode", path),
+                    Action::SetMode {
+                        path: path.to_owned(),
+                        mode: perms.desired.mode,
+                    },
+                    None,
+                ));
             }
 
-            if opts.output.dump_diffs
-                && let Some(original) = detail.original
-            {
-                info::dump_diff(
-                    &original,
-                    &detail.config,
-                    detail.description.as_deref(),
-                    &opts.output,
-                );
-            }
-        }
+            let mut changes = Vec::new();
 
-        match action {
-            Action::Run(ref cmd) => tracing::debug!(command = cmd::to_string(cmd)),
-            Action::RunWithStdin {
-                ref cmd,
-                ref to_stdin,
-            } => {
-                tracing::debug!(
-                    command = cmd::to_string(cmd),
-                    stdin = String::from_utf8_lossy(to_stdin).to_string()
-                );
-            }
-            _ => todo!(),
-        }
+            if current.owner != perms.desired.owner {
+                changes.push(format!(
+                    "owner: {} -> {}",
+                    current.owner, perms.desired.owner
+                ));
+            };
 
-        if !opts.noop {
-            match action {
-                Action::Run(mut cmd) => {
-                    run_cmd!(&mut cmd)?;
-                    // runner::exec(&mut cmd)?;
-                }
-                Action::RunWithStdin { mut cmd, to_stdin } => {
-                    run_with_stdin(&mut cmd, &to_stdin)?;
-                }
-                _ => todo!(),
+            if current.group != perms.desired.group {
+                changes.push(format!(
+                    "group: {} -> {}",
+                    current.group, perms.desired.group
+                ));
+            };
+
+            if !changes.is_empty() {
+                steps.push(Step::new(
+                    format!("{}: must correct ownership ({})", path, changes.join(", ")),
+                    Action::SetOwnerAndGroup {
+                        path: path.to_owned(),
+                        owner: perms.desired.owner,
+                        group: perms.desired.group,
+                    },
+                    None,
+                ));
             }
+
+            Plan::change(format!("{path}: must correct metadata"), steps)
         }
+    } else {
+        Plan::change(
+            format!("{path}: set metadata"),
+            vec![
+                Step::new(
+                    format!("{path}: set mode to {}", perms.desired.mode),
+                    Action::SetMode {
+                        path: path.to_owned(),
+                        mode: perms.desired.mode,
+                    },
+                    None,
+                ),
+                Step::new(
+                    format!(
+                        "{path}: correct ownership (owner = {}, group = {})",
+                        perms.desired.owner, perms.desired.group
+                    ),
+                    Action::SetOwnerAndGroup {
+                        path: path.to_owned(),
+                        owner: perms.desired.owner,
+                        group: perms.desired.group,
+                    },
+                    None,
+                ),
+            ],
+        )
     }
-
-    Ok(ONE_RESOURCE_ONE_CHANGE)
 }

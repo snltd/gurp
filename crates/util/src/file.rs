@@ -55,6 +55,16 @@ impl std::fmt::Display for NameOrId {
     }
 }
 
+impl NameOrId {
+    /// Only succeeds for numeric IDs. No lookup.
+    pub fn as_id(&self) -> Option<u32> {
+        match self {
+            NameOrId::Id(id) => Some(*id),
+            NameOrId::Name(_) => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(from = "String")]
 pub enum FromSource {
@@ -138,7 +148,7 @@ pub fn ensure_metadata(
         return Ok(false);
     }
 
-    let metadata = metadata(path)?;
+    let metadata = stat_metadata(path)?;
     let new_uid = new_uid(md.owner, &metadata)?;
     let new_gid = new_gid(md.group, &metadata)?;
     let mut changed = false;
@@ -171,7 +181,7 @@ pub fn ensure_metadata(
     Ok(changed)
 }
 
-pub fn metadata(path: &Utf8Path) -> anyhow::Result<FileStat> {
+pub fn stat_metadata(path: &Utf8Path) -> anyhow::Result<FileStat> {
     let metadata = stat::stat(path.as_std_path())
         .with_context(|| format!("failed to get metadata for {path}"))?;
 
